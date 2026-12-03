@@ -127,9 +127,9 @@ def _(mo):
 
     runtime_manifest = {
         "repo_id": "daruokta/bifocalgemma-2026-11-02",
-        "filename": "runtime/runtime-a0e8e3e7ce422848.zip",
+        "filename": "runtime/runtime-f12743ffa503bee4.zip",
         "revision": "LOCAL-PREVIEW",
-        "sha256": "a0e8e3e7ce42284897120701eef8cda9182bde92d49966faea208250ca90ad35",
+        "sha256": "f12743ffa503bee405157a5e20560e4a06e7f6ce0de34692a355937f438fe41e",
     }
     runtime_root = load_runtime(
         runtime_manifest["repo_id"],

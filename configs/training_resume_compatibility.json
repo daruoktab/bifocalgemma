@@ -1,28 +1,28 @@
 {
-  "version": "clean_sliding_bifocal_v4",
-  "reason": "New training identity for Dynamic Sliding Bifocal routing (decoder_local_context up to decoder_limit - reserved_output with zero-encoder bypass for short contexts), 20% Stage-1 + parameter-free streaming pointer loss (0.10/0.03), and sliding-v4 subfolder isolation (keeping e2b-it/e4b-it baseline compatibility untouched).",
-  "baseline_runtime_sha256": "2496b65dcdb7ca7e70b7a517e9239c19ab75413afd4fd0de7b9951fc45c5f9e4",
-  "baseline_training_semantics_sha256": "8d5084871168e9e7e7e6a2d1bbf41651101408147badc27ca9d1ae560df886f7",
-  "approved_source_semantics_sha256": "8d5084871168e9e7e7e6a2d1bbf41651101408147badc27ca9d1ae560df886f7",
-  "source_semantics_sha256": "8d5084871168e9e7e7e6a2d1bbf41651101408147badc27ca9d1ae560df886f7",
+  "version": "clean_sliding_bifocal_v4_ep2",
+  "reason": "2.0-epoch training identity (5,992 steps, 15% Stage-1 = 899 steps), @@ hunk-span diff weighting, length_capped=256 loss, anti-overfitting LoRA/bridge regularization, tightened anti-shortcut + encoder retrieval aug, and sliding-v4-ep2 / v4-ep2 subfolder isolation.",
+  "baseline_runtime_sha256": "bc625b19d22d4d8e57eb40e2e019205b8533cb88ffd9f01c759fc65b54f93df7",
+  "baseline_training_semantics_sha256": "38db62ee6f8aea1369aa2cc02d1c2661f008fd547d1451d25545ecb1c76c404f",
+  "approved_source_semantics_sha256": "38db62ee6f8aea1369aa2cc02d1c2661f008fd547d1451d25545ecb1c76c404f",
+  "source_semantics_sha256": "38db62ee6f8aea1369aa2cc02d1c2661f008fd547d1451d25545ecb1c76c404f",
   "reviewed_changed_files": {
     "__main__.py": {
-      "after": "9acf221ea73a468b91bf2ed56d2258895361b8b013a2bb5bb6f26f5179874db1"
+      "after": "329ed62ac2b62817872f2606bdd1e89fbd68f99a73a2313426327812f181e248"
     },
     "config.py": {
-      "after": "a8002c03a4670d8548e2accdfb1aff1f4f6f3f52b7c3c2afa6eca8838f0937ab"
+      "after": "a468a7d5e97a5559c2f322f5a67cd1fb2dc4c54c6fc968e9b0de7a2dcbce3666"
     },
     "configuration_bifocalgemma.py": {
-      "after": "1eab7d244b8a25a9bb9352eaf11143625c03887e0d512dcb79ea9396cac1b27d"
+      "after": "ee33596aa7096f07a2524f6c82e7ad001698f3ea4306cd73d5b8bd8dffafa894"
     },
     "data/collator.py": {
       "after": "e50f901a3aa560976fa9a496bc78641267072841943c6e01083a37460577454a"
     },
     "data/context_benchmarks.py": {
-      "after": "fa9cd778e6e79447718de4f12d648ae38c5804789c39201ac4018ff75a7c45b5"
+      "after": "92798b568914761c7e1953ec7d5fd9a104dbd6a12497bebcef90948fa49f4702"
     },
     "data/context_tasks.py": {
-      "after": "3af631f89e33866aad3334013ff7a05cf346b056d6d116a1672183e6f27164d4"
+      "after": "f8cab7c0cfd7be94a7482767fa496fe551e699bf2a16ab4e30cdf3c8cf16b3bc"
     },
     "data/curriculum.py": {
       "after": "a94619cc9421e827f2e51129eeea241ea33a8adbff77f2ac950d1db5117cb0a8"
@@ -37,7 +37,7 @@
       "after": "554eacdc9d5514120ed6fc079e5723058e01befa06725bee699ae2ab670ff7e8"
     },
     "evaluation/context.py": {
-      "after": "e700b60f4743cb4a73e440b1b8356c6b0c45579de320ce89746900679e6d54d6"
+      "after": "192eedb8058e03f4376e869329bf7158079ace0214eb365d24d2ec2114934691"
     },
     "evaluation/external_runner.py": {
       "after": "30189d442841a238155b3a9935765d2315a0db445c99d3f692a3c588fe1a50d9"
@@ -58,43 +58,43 @@
       "after": "4b589f75614f2e39571f91a01a4efac5eb84908c202db32a5aaa94e6e6243fc3"
     },
     "models/inference_cache.py": {
-      "after": "70bad81ff8820dfae463af942d3e686ab308760442ecedf4c40c66c3ef97fe55"
+      "after": "7c4a99880b28a065e9c01266331f6b523c06a6076fda3836fe593a33c793061b"
     },
     "models/memory_efficient.py": {
       "after": "0bc33453b56c09d4dd3b783764afdd256748d5facdb1c5d640e27144689ae1aa"
     },
     "scaffold.py": {
-      "after": "29244dc8d4e430c0a9424ab00d513881c64ee3bf3665ffe25d7d1a2b03a4b12e"
+      "after": "0000dfb3dacc93d6c3bb31b135f9f438cc8f34b81ffc9d1c7a86e8a44868a885"
     },
     "training/benchmark_upload.py": {
-      "after": "16f4054f4bd2ce659700db9ff513f14760401303dc9be4badbbd1ae2158f648f"
+      "after": "6bff41133b842fcc968bebf859d7b62b44724a3b0d5e7dbf56db409d24ae3ab1"
     },
     "training/checkpoint.py": {
-      "after": "91a51800f8c1efaeb92440bada22ae1c834bde090fa5a2d1316a88b969ae54ce"
+      "after": "74d07f5131cfc8a64b71d676770874041151d8d55d2e3808107b38598439b8f9"
     },
     "training/curated_sft.py": {
-      "after": "30ad24dfc882975c84823b10afc6a0a613e424fbf823eacff4eb67d583ba6fba"
+      "after": "5efbf77cce85c03236577d36fcb0446ca8b0968ef37c1a071138431b60cc8df3"
     },
     "training/fast_pipeline.py": {
       "after": "1021e921a3a9d35f6492962740359233cccb691315d05105c390bb355664f46a"
     },
     "training/hub.py": {
-      "after": "9dd51ca47e2690bd59b97ce4993eaaf29e4d0518590c383555c4db9a56475cd2"
+      "after": "983c0b95947c3a79f7fac0a588350555db44da5465e9eabc0053d1aef6053b5e"
     },
     "training/matrix.py": {
-      "after": "b4fbda17637971bab0c2ab2326742ef10b081657d9182e218770316fd4b9ebdc"
+      "after": "239cb657480bada9ad49aebc2af261d351205ce08bd772ff83e95e7f4497cc44"
     },
     "training/objectives.py": {
-      "after": "425b8707e5a225aa718eebf772a111c149428c778eac405e34fc35148dd2a1c6"
+      "after": "352cef75428b1f13de12f4c997b85f0df33ee4966cfd35cf19fc6f80adfd8d52"
     },
     "training/policy.py": {
-      "after": "9ad89eaf8e6e4cb9e1700b131b2b6006f4cacd7ca1ceb203fa4ca680a62e1398"
+      "after": "c889b459bff56d1b12451e975af5212cca173aee7c6367be40b484fb263d212c"
     },
     "training/repository_sft.py": {
       "after": "3e8eac396fd024d10b99b6c19aefb6862f82d5883581db595f1a887d9f669348"
     },
     "training/runtime.py": {
-      "after": "b6e06b4b4880bc533061b2f08f02e1e570788ee400fbc3a806bef063574186dd"
+      "after": "1e59dc52d11247387bd89660899ce42f801b3cda05e9b7e0fe1972ba338752fc"
     },
     "training/schedule.py": {
       "after": "66c55cf2e5925f25ea4baa7e9bccc5bbdb52145d12cc692107a42acddd220b3c"
