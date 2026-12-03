@@ -318,75 +318,75 @@
     "semantic_hash": ""
   },
   "notebooks/bifocalgemma_repository_study.py": {
-    "mtime": 1796264111.3345194,
-    "seen": 1796264509.058021,
-    "ast_hash": "614c86b92ebba39e3a398c30cdba84cb",
+    "mtime": 1796265360.5344112,
+    "seen": 1796265503.163817,
+    "ast_hash": "490b001803564b941400021a1550fdc1",
     "semantic_hash": ""
   },
   "notebooks/runtime-manifest.json": {
-    "mtime": 1796264737.0518372,
-    "seen": 1796264779.759958,
-    "ast_hash": "8bcfcc71fcdce84a80f68d32e4b8092d",
+    "mtime": 1796265358.9047275,
+    "seen": 1796265503.163817,
+    "ast_hash": "3fe25abf5e7deaba946fd9fb34734d4a",
     "semantic_hash": ""
   },
   "notebooks/train_2base_2it.py": {
-    "mtime": 1796264737.1836157,
-    "seen": 1796264779.759958,
-    "ast_hash": "83d5f7559f7de1f199fcbfb294d636b0",
+    "mtime": 1796265359.0420854,
+    "seen": 1796265503.163817,
+    "ast_hash": "fdc96b6e3551b49d044796b95cc961df",
     "semantic_hash": ""
   },
   "notebooks/train_2base_4it.py": {
-    "mtime": 1796264737.8617368,
-    "seen": 1796264779.759958,
-    "ast_hash": "7f158169ce6ae3febb04806e4c4143cd",
+    "mtime": 1796265359.5554729,
+    "seen": 1796265503.163817,
+    "ast_hash": "628f869d2885fc9fab06537cf0aa51df",
     "semantic_hash": ""
   },
   "notebooks/train_2it_2it.py": {
-    "mtime": 1796264737.3077095,
-    "seen": 1796264779.759958,
-    "ast_hash": "4f6240936d255ff9a385b13807c60118",
+    "mtime": 1796265359.138892,
+    "seen": 1796265503.163817,
+    "ast_hash": "38d0ac4fd7798d525abed8a6ec954ca6",
     "semantic_hash": ""
   },
   "notebooks/train_2it_4it.py": {
-    "mtime": 1796264737.981729,
-    "seen": 1796264779.759958,
-    "ast_hash": "262fa0649bde3b42384a82f1ce7ed3b9",
+    "mtime": 1796265359.6333666,
+    "seen": 1796265503.163817,
+    "ast_hash": "10db416aec3b221582f378d4056bedeb",
     "semantic_hash": ""
   },
   "notebooks/train_4base_2it.py": {
-    "mtime": 1796264737.623338,
-    "seen": 1796264779.759958,
-    "ast_hash": "8035516f492643da1853cd934c15cbb6",
+    "mtime": 1796265359.3936334,
+    "seen": 1796265503.163817,
+    "ast_hash": "d7f89b2211ce97656ab534fb187ea6f7",
     "semantic_hash": ""
   },
   "notebooks/train_4base_4it.py": {
-    "mtime": 1796264737.4122393,
-    "seen": 1796264779.759958,
-    "ast_hash": "ab1e60be91b048460ab22d72ce6fbc1a",
+    "mtime": 1796265359.2296648,
+    "seen": 1796265503.163817,
+    "ast_hash": "960da85ab86d84e9adcb2d30a6ae4b00",
     "semantic_hash": ""
   },
   "notebooks/train_4it_2it.py": {
-    "mtime": 1796264737.7349472,
-    "seen": 1796264779.759958,
-    "ast_hash": "5c5d42e4739dbd67841270b129c5d770",
+    "mtime": 1796265359.472523,
+    "seen": 1796265503.163817,
+    "ast_hash": "4c2ce7170b206633dfaf726993649ccf",
     "semantic_hash": ""
   },
   "notebooks/train_4it_4it.py": {
-    "mtime": 1796264737.5119545,
-    "seen": 1796264779.759958,
-    "ast_hash": "4135f21cddf436dd854a685dd8fa33cf",
+    "mtime": 1796265359.3075893,
+    "seen": 1796265503.163817,
+    "ast_hash": "4acac32e42dd00afb8b120639326b150",
     "semantic_hash": ""
   },
   "notebooks/train_e2b_it.py": {
-    "mtime": 1796264738.0940187,
-    "seen": 1796264779.759958,
-    "ast_hash": "4bca9f695d3024989cd524fcf88aba7e",
+    "mtime": 1796265359.717606,
+    "seen": 1796265503.163817,
+    "ast_hash": "b0b536195f7e731416ef5a83d6f7b3cf",
     "semantic_hash": ""
   },
   "notebooks/train_e4b_it.py": {
-    "mtime": 1796264738.2230773,
-    "seen": 1796264779.759958,
-    "ast_hash": "b4b26028f67c1fad6b6decbea1f0cb94",
+    "mtime": 1796265359.7986374,
+    "seen": 1796265503.163817,
+    "ast_hash": "6468267af755b162753e6ed572b38976",
     "semantic_hash": ""
   },
   "pyproject.toml": {
@@ -1055,9 +1055,9 @@
     "semantic_hash": "66b0312b0a7788210c1f5ab43b8dd4fa"
   },
   "tools/generate_full_matrix_notebooks.py": {
-    "mtime": 1796264099.3009567,
-    "seen": 1796264509.058021,
-    "ast_hash": "c93c27ecf4ac56662433fa01780744ce",
+    "mtime": 1796265337.903103,
+    "seen": 1796265503.163817,
+    "ast_hash": "4ee0d8fbfec4e82a338cd065a05cf2d5",
     "semantic_hash": ""
   },
   "tools/generate_repository_notebook.py": {
@@ -1091,9 +1091,9 @@
     "semantic_hash": ""
   },
   "tools/notebook_launcher.py": {
-    "mtime": 1796264099.2974243,
-    "seen": 1796264509.058021,
-    "ast_hash": "8572cbb81ad31939bc0ec1270f15bda4",
+    "mtime": 1796265337.899672,
+    "seen": 1796265503.163817,
+    "ast_hash": "bcd7a708fcee79726bda29c2fb83ef28",
     "semantic_hash": ""
   },
   "tools/prepare_context_data.py": {
@@ -1649,9 +1649,9 @@
     "semantic_hash": ""
   },
   "tests/test_dashboard_dependency_state.py": {
-    "mtime": 1796264099.3259299,
-    "seen": 1796264509.058021,
-    "ast_hash": "01ec2974ffd1f97466a71e7a9ca87f9a",
+    "mtime": 1796265337.9059289,
+    "seen": 1796265503.163817,
+    "ast_hash": "9a33da0f423cdfd4272f0e5071e28f5d",
     "semantic_hash": ""
   },
   "tests/test_wiggly_dashboard_lifecycle.py": {

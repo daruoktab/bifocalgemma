@@ -84,11 +84,17 @@ def _validate_loaded_modules(root: Path) -> None:
 def prepare_runtime(root):
     root = Path(root).resolve()
     helpers = runpy.run_path(str(root / "tools/notebook_dependencies.py"))
+    live_marimo = getattr(sys.modules.get("marimo"), "__version__", None)
+    marimo_pin = (
+        live_marimo.split("+")[0]
+        if isinstance(live_marimo, str) and live_marimo
+        else "0.26.0"
+    )
     pins = {
         "torch": "2.15.0",
         "torchvision": "0.29.2",
         "transformers": "5.25.0",
-        "marimo": "0.26.0",
+        "marimo": marimo_pin,
         "huggingface-hub": "2.5.0",
         "safetensors": "0.8.0",
         "tokenizers": "0.23.3",

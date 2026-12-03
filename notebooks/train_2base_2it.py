@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.12,<3.14"
 # dependencies = [
-#     "marimo==0.26.0", "torch==2.15.0", "torchvision==0.29.2",
+#     "marimo>=0.25.2,<0.27", "torch==2.15.0", "torchvision==0.29.2",
 #     "transformers==5.25.0", "huggingface-hub==2.5.0", "safetensors==0.8.0",
 #     "tokenizers==0.23.3", "pyarrow==26.0.1", "numpy==2.5.5", "pytest==9.2.0",
 #     "psutil==7.2.2", "PyYAML>=6.0.4",
@@ -127,9 +127,9 @@ def _(mo):
 
     runtime_manifest = {
         "repo_id": "daruokta/bifocalgemma-2026-11-02",
-        "filename": "runtime/runtime-fa27e05af21d23dd.zip",
-        "revision": "8cd117560a95f54edd31fdaae206514576c5dcb5",
-        "sha256": "fa27e05af21d23ddb64f8dff9adb35df3c8924c5af52e02842cdf5b1f8f833af",
+        "filename": "runtime/runtime-3ad8ffe625e154fe.zip",
+        "revision": "1b64538f8773278ae65ef610575d9aa35a03014e",
+        "sha256": "3ad8ffe625e154fef62d693ab52cec2f8f5325e2d786d57902b6e1b7c79a4a9a",
     }
     runtime_root = load_runtime(
         runtime_manifest["repo_id"],

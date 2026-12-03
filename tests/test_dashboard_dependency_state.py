@@ -210,6 +210,38 @@ def test_matrix_launcher_preserves_reported_molab_host_widget_versions(
     assert saved["restart_required"] is False
 
 
+def test_matrix_launcher_preserves_older_molab_host_marimo_without_restart(
+    monkeypatch, tmp_path, dependency_state
+):
+    versions, calls = dependency_state
+    assert "marimo" not in versions
+    monkeypatch.setitem(
+        sys.modules,
+        "marimo",
+        SimpleNamespace(
+            __version__="0.25.2",
+            __file__="/usr/local/lib/python3.13/site-packages/marimo/__init__.py",
+        ),
+    )
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.chdir(tmp_path)
+    for name in list(sys.modules):
+        if name == "bifocalgemma" or name.startswith("bifocalgemma."):
+            monkeypatch.delitem(sys.modules, name)
+    root = Path(__file__).resolve().parents[1]
+    result = prepare_runtime(root)
+    assert result["status"] == "READY"
+    assert result["installed_now"] is True
+    assert result["pins"]["marimo"] == "0.25.2"
+    receipt = next((tmp_path / "outputs/dependency_setup").glob("*.json"))
+    saved = json.loads(receipt.read_text(encoding="utf-8"))
+    assert saved["restart_required"] is False
+    again = prepare_runtime(root)
+    assert again["status"] == "READY"
+    assert again["installed_now"] is False
+    assert len(calls) == 2
+
+
 def test_changed_ui_constraint_profile_cannot_bypass_pending_restart(
     monkeypatch, tmp_path, dependency_state
 ):
