@@ -352,6 +352,26 @@ def _strip_leading_instruction(context: str, instruction: str) -> str:
     return stripped
 
 
+def _strip_duplicate_longcodeqa_question(context: str, instruction: str) -> str:
+    """Strip duplicated trailing LongCodeQA `Question:` suffix matching evaluation/context.py."""
+    if "\nQuestion:" not in instruction or not context:
+        return context
+    _, _, question_part = instruction.partition("\nQuestion:")
+    q_stripped = question_part.strip()
+    if not q_stripped:
+        return context
+    for marker in (
+        f"\n\nQuestion:\n{q_stripped}",
+        f"\n\nQuestion: {q_stripped}",
+        f"\n\nQuestion:{q_stripped}",
+        f"\nQuestion:\n{q_stripped}",
+        f"\nQuestion: {q_stripped}",
+    ):
+        if context.endswith(marker):
+            return context[: -len(marker)].rstrip("\n")
+    return context
+
+
 def _extract_numbered_entries(lines: list[str], default_start: int) -> list[tuple[int, str]]:
     if _is_numbered_block(lines):
         entries: list[tuple[int, str]] = []
@@ -509,7 +529,9 @@ def split_disjoint_context(
     task_type = str(row.get("task_type") or "repair")
     instruction = str(row.get("instruction") or "").replace("\r\n", "\n")
     raw_context = str(row.get("context") or "").replace("\r\n", "\n")
-    body = _strip_leading_instruction(raw_context, instruction)
+    body = _strip_duplicate_longcodeqa_question(
+        _strip_leading_instruction(raw_context, instruction), instruction
+    )
 
     # 1. Grounded tasks (`### Numbered source`)
     if "### Numbered source\n" in body or body.startswith("### Numbered source\n"):
@@ -1146,7 +1168,9 @@ def dynamic_sliding_bifocal_split(
     task_type = str(row.get("task_type") or "repair")
     instruction = str(row.get("instruction") or "").replace("\r\n", "\n")
     raw_context = str(row.get("context") or "").replace("\r\n", "\n")
-    body = _strip_leading_instruction(raw_context, instruction)
+    body = _strip_duplicate_longcodeqa_question(
+        _strip_leading_instruction(raw_context, instruction), instruction
+    )
 
     if not body.strip() or (
         task_type in {"retention", "instruction"}
@@ -1619,6 +1643,226 @@ def _resolve_eot_token_id(decoder) -> int | None:
     return eot_token_id if isinstance(eot_token_id, int) and eot_token_id >= 0 else None
 
 
+_RETRIEVAL_BLOCKED_SUBSTRINGS = (
+    "secret_key",
+    "alpha_bravo",
+    "servicemodule_",
+    "system security configuration",
+    "magic number",
+    "special magic",
+    "<missing_code>",
+    "process_telemetry_",
+    "compute_offsets_",
+)
+_GENERIC_RETRIEVAL_IDENTS = frozenset(
+    {
+        "self",
+        "cls",
+        "data",
+        "item",
+        "items",
+        "res",
+        "result",
+        "ret",
+        "val",
+        "value",
+        "tmp",
+        "temp",
+        "idx",
+        "index",
+        "key",
+        "name",
+        "args",
+        "kwargs",
+        "config",
+        "none",
+        "true",
+        "false",
+        "null",
+        "out",
+        "output",
+        "err",
+        "error",
+        "type",
+        "status",
+    }
+)
+_KV_ASSIGN_RE = re.compile(
+    r'^\s*(?:const\s+|let\s+|var\s+|export\s+|self\.)?"?([A-Za-z_][A-Za-z_0-9]{2,})"?\s*(?::[^=]{1,30})?\s*[:=]\s*(.+?)\s*[,;]?\s*$'
+)
+_QUOTED_SCALAR_RE = re.compile(r"""^(['"])([^\n\\'"]{3,80})\1$""")
+_SIMPLE_SCALAR_RE = re.compile(r"^(?:-?\d+(?:\.\d+)?|0x[0-9a-fA-F]+|[A-Z][A-Z0-9_]{2,})$")
+_DEF_HEADER_RE = re.compile(
+    r"^\s*(?:async\s+)?(def|class)\s+([A-Za-z_][A-Za-z_0-9]{3,})\s*(?:\([^)]{0,120}\)(?:\s*->[^:]{1,40})?|\([^)]{0,100}\))?:\s*$"
+)
+_SECTION_MARKER_LINE_RE = re.compile(r"^(?:###\s+|\[(?:start|end) of )")
+
+
+def _hash_unit(namespace: str, instance_id: Any) -> float:
+    digest = hashlib.sha256(f"{namespace}:{instance_id or ''}".encode("utf-8")).digest()
+    return int.from_bytes(digest[:4], "big") / float(1 << 32)
+
+
+def _is_blocked_retrieval_text(text: str) -> bool:
+    lowered = text.lower()
+    return any(blocked in lowered for blocked in _RETRIEVAL_BLOCKED_SUBSTRINGS)
+
+
+def _strip_line_number_prefix(line: str) -> str:
+    match = _NUMBERED_LINE_RE.match(line)
+    return match.group(2) if match else line
+
+
+def _extract_retrieval_candidates(raw_body: str) -> list[tuple[str, str, str]]:
+    """Extract deterministic `(kind, instruction, target)` triples strictly from `raw_body`."""
+    raw_lines = [
+        _strip_line_number_prefix(line)
+        for line in raw_body.splitlines()
+        if line.strip() and not _SECTION_MARKER_LINE_RE.match(line.strip())
+    ]
+    plain_body = "\n".join(raw_lines)
+    lhs_counts: dict[str, int] = {}
+    parsed_kv: list[tuple[str, str]] = []
+    for line in raw_lines:
+        kv_match = _KV_ASSIGN_RE.match(line)
+        if not kv_match:
+            continue
+        ident, rhs = kv_match.group(1), kv_match.group(2).strip()
+        if rhs.startswith(("=", "!", "<", ">")):
+            continue
+        lhs_counts[ident] = lhs_counts.get(ident, 0) + 1
+        parsed_kv.append((ident, rhs))
+
+    by_kind: dict[str, list[tuple[str, str, str]]] = {
+        "kv_assign": [],
+        "def_signature": [],
+        "unique_line": [],
+    }
+
+    for ident, rhs in parsed_kv:
+        if lhs_counts.get(ident, 0) != 1 or ident.lower() in _GENERIC_RETRIEVAL_IDENTS:
+            continue
+        q_match = _QUOTED_SCALAR_RE.match(rhs)
+        if q_match:
+            answer = q_match.group(2)
+        elif _SIMPLE_SCALAR_RE.match(rhs) and 2 <= len(rhs) <= 40:
+            answer = rhs
+        else:
+            continue
+        if (
+            len(answer) < 3
+            or answer in ident
+            or _is_blocked_retrieval_text(ident)
+            or _is_blocked_retrieval_text(answer)
+            or raw_body.count(answer) != 1
+            or plain_body.count(answer) != 1
+        ):
+            continue
+        instr = (
+            f"According to the repository context, what exact value is assigned to `{ident}`? "
+            "Output only the value."
+        )
+        if answer in instr:
+            continue
+        by_kind["kv_assign"].append(("kv_assign", instr, answer))
+
+    for line in raw_lines:
+        stripped = line.strip()
+        if _is_blocked_retrieval_text(stripped):
+            continue
+        def_match = _DEF_HEADER_RE.match(line)
+        if def_match and 12 <= len(stripped) <= 160:
+            kw, symbol = def_match.group(1), def_match.group(2)
+            if (
+                symbol.lower() not in _GENERIC_RETRIEVAL_IDENTS
+                and plain_body.count(f"{kw} {symbol}") == 1
+                and raw_body.count(stripped) == 1
+                and plain_body.count(stripped) == 1
+            ):
+                instr = (
+                    f"Return the exact definition header line for `{symbol}` from the context, "
+                    "without line numbers."
+                )
+                if stripped not in instr:
+                    by_kind["def_signature"].append(("def_signature", instr, stripped))
+                    continue
+        if (
+            24 <= len(stripped) <= 140
+            and not stripped.startswith(("#", "//", "/*", "import ", "from "))
+            and stripped not in {"pass", "break", "continue", "return"}
+            and raw_body.count(stripped) == 1
+            and plain_body.count(stripped) == 1
+        ):
+            anchor = next(
+                (
+                    tok
+                    for tok in _IDENTIFIER_RE.findall(stripped)
+                    if len(tok) >= 6
+                    and tok.lower() not in _LEXICAL_STOPWORDS
+                    and tok.lower() not in _GENERIC_RETRIEVAL_IDENTS
+                    and not _is_blocked_retrieval_text(tok)
+                    and raw_body.count(tok) == 1
+                    and plain_body.count(tok) == 1
+                ),
+                None,
+            )
+            if anchor is not None:
+                instr = (
+                    f"Copy verbatim the exact single line in the context that references `{anchor}`, "
+                    "without its line number."
+                )
+                if stripped not in instr:
+                    by_kind["unique_line"].append(("unique_line", instr, stripped))
+
+    ordered: list[tuple[str, str, str]] = []
+    for kind in ("kv_assign", "def_signature", "unique_line"):
+        ordered.extend(by_kind[kind])
+    return ordered
+
+
+def _maybe_build_encoder_retrieval_row(
+    row: Mapping[str, Any],
+    *,
+    decoder,
+) -> dict[str, Any] | None:
+    """Deterministically derive an encoder-only retrieval training row from an eligible train row."""
+    if row.get("record_type") == "grounded_context_sft_v1":
+        return None
+    task_type = str(row.get("task_type") or "repair").strip().lower()
+    if task_type not in {"repair", "completion", "long_context_qa", "qa"}:
+        return None
+    if _hash_unit("enc_retrieval_aug_v1", row.get("instance_id")) >= 0.10:
+        return None
+
+    raw_instr = str(row.get("instruction") or "").replace("\r\n", "\n")
+    raw_ctx = str(row.get("context") or "").replace("\r\n", "\n")
+    raw_body = _strip_duplicate_longcodeqa_question(
+        _strip_leading_instruction(raw_ctx, raw_instr), raw_instr
+    )
+    if not raw_body.strip() or _count_context_tokens(raw_body, decoder) < 512:
+        return None
+
+    candidates = _extract_retrieval_candidates(raw_body)
+    if not candidates:
+        return None
+
+    by_kind: dict[str, list[tuple[str, str, str]]] = {}
+    for cand in candidates:
+        by_kind.setdefault(cand[0], []).append(cand)
+    kinds = sorted(by_kind)
+    kind_pick = kinds[int(_hash_unit("enc_retrieval_kind_v1", row.get("instance_id")) * len(kinds)) % len(kinds)]
+    pool = by_kind[kind_pick]
+    chosen = pool[int(_hash_unit("enc_retrieval_pick_v1", row.get("instance_id")) * len(pool)) % len(pool)]
+    _, aug_instruction, aug_target = chosen
+    return {
+        **row,
+        "task_type": "retrieval",
+        "instruction": aug_instruction,
+        "context": raw_body,
+        "target_text": aug_target,
+    }
+
+
 def _anti_shortcut_budget(
     row: Mapping[str, Any],
     base_budget: int,
@@ -1626,18 +1870,169 @@ def _anti_shortcut_budget(
     task_type: str,
     raw_context_tokens: int,
 ) -> int:
-    if raw_context_tokens <= 512 or base_budget <= 0:
+    if raw_context_tokens <= 96 or base_budget <= 0:
         return base_budget
     digest = hashlib.sha256(str(row.get("instance_id") or "").encode("utf-8")).digest()
     u = int.from_bytes(digest[:4], "big") / float(1 << 32)
     kind = (task_type or "repair").strip().lower()
-    if kind in {"qa", "long_context_qa", "mcq", "source_mcq", "source_extraction", "localization"} and u < 0.25:
-        return 0
+    if kind in {"qa", "long_context_qa", "mcq", "source_mcq", "source_extraction", "localization"}:
+        if u < 0.60:
+            return 0
+        if u < 0.85:
+            return min(base_budget, 512)
+        return min(base_budget, 1024)
     if u < 0.35:
+        return min(base_budget, 256)
+    if u < 0.70:
         return min(base_budget, 512)
-    if u < 0.55:
+    if u < 0.85:
         return min(base_budget, 1024)
     return base_budget
+
+
+def _training_allow_lexical_routing(
+    row: Mapping[str, Any],
+    *,
+    task_type: str,
+    body: str,
+) -> bool:
+    kind = (task_type or "repair").strip().lower()
+    if kind in {
+        "qa",
+        "long_context_qa",
+        "mcq",
+        "source_mcq",
+        "source_extraction",
+        "localization",
+        "niah",
+        "retrieval",
+    }:
+        return False
+    if kind == "repair" and "# <MISSING_CODE>" not in body and "<CURSOR>" not in body:
+        return _hash_unit("anti_shortcut_lex_v1", row.get("instance_id")) >= 0.50
+    return True
+
+
+def _tokenize_dynamic_disjoint_pair(
+    row: Mapping[str, Any],
+    *,
+    encoder,
+    decoder,
+    encoder_limit: int,
+    decoder_limit: int,
+    decoder_local_only: bool,
+    target: tuple[int, ...],
+    training_anti_shortcut: bool,
+    dec_ctx_budget_override: int | None = None,
+    allow_lexical_override: bool | None = None,
+) -> tuple[tuple[int, ...], tuple[int, ...], DisjointContextSplit]:
+    """Split and pack a disjoint `(encoder_ids, decoder_prefix_ids, split)` within limits."""
+    task_type = str(row.get("task_type") or "repair")
+    reserved_out = reserved_output_token_budget(task_type, decoder_limit=decoder_limit)
+    empty_split = DisjointContextSplit("", "", "", task_type=task_type)
+    base_prompt = task_prompt(
+        row,
+        paired=True,
+        disjoint_context=True,
+        decoder_local_only=decoder_local_only,
+        context_split=empty_split,
+    )
+    base_prefix_tokens = len(
+        decoder.encode(
+            _apply_decoder_chat_template(decoder, base_prompt), add_special_tokens=False
+        )
+    )
+    raw_instr = str(row.get("instruction") or "").replace("\r\n", "\n")
+    raw_ctx = str(row.get("context") or "").replace("\r\n", "\n")
+    stripped_body = _strip_duplicate_longcodeqa_question(
+        _strip_leading_instruction(raw_ctx, raw_instr), raw_instr
+    )
+    if dec_ctx_budget_override is not None:
+        dec_ctx_budget = max(0, dec_ctx_budget_override)
+    else:
+        dec_ctx_budget = max(0, decoder_limit - reserved_out - base_prefix_tokens - 16)
+        if training_anti_shortcut:
+            raw_ctx_tokens = _count_context_tokens(stripped_body, decoder)
+            dec_ctx_budget = _anti_shortcut_budget(
+                row,
+                dec_ctx_budget,
+                task_type=task_type,
+                raw_context_tokens=raw_ctx_tokens,
+            )
+    if allow_lexical_override is not None:
+        allow_lexical = allow_lexical_override
+    elif training_anti_shortcut:
+        allow_lexical = _training_allow_lexical_routing(
+            row, task_type=task_type, body=stripped_body
+        )
+    else:
+        allow_lexical = True
+
+    # When a rare training target exceeds the static public reserved_out budget
+    # (e.g. a 5,700-token completion), cap the initial fovea budget so overflow
+    # shifts cleanly to the encoder on iteration 0 while preserving 100% parity
+    # on normal rows (where len(target) <= reserved_out).
+    max_dec_ctx_for_target = max(0, decoder_limit - len(target) - base_prefix_tokens - 16)
+    init_dec_budget = min(dec_ctx_budget, max_dec_ctx_for_target)
+    init_enc_budget = max(0, encoder_limit - 16)
+    enc_bos = getattr(encoder, "bos_token_id", None)
+    enc: tuple[int, ...] = ()
+    prefix_ids: tuple[int, ...] = ()
+    context_split: DisjointContextSplit | None = None
+    for use_line_numbers in (True, False):
+        cur_dec_budget = init_dec_budget
+        cur_enc_budget = init_enc_budget
+        for _ in range(8):
+            context_split = dynamic_sliding_bifocal_split(
+                row,
+                decoder_context_token_budget=cur_dec_budget,
+                encoder_token_budget=cur_enc_budget,
+                decoder_tokenizer=decoder,
+                encoder_tokenizer=encoder if not decoder_local_only else decoder,
+                allow_lexical_routing=allow_lexical,
+                number_lines=use_line_numbers,
+            )
+            prompt_content = task_prompt(
+                row,
+                paired=True,
+                disjoint_context=True,
+                decoder_local_only=decoder_local_only,
+                context_split=context_split,
+            )
+            prefix = _apply_decoder_chat_template(decoder, prompt_content)
+            prefix_ids = tuple(decoder.encode(prefix, add_special_tokens=False))
+            enc_context = "" if decoder_local_only else context_split.encoder_context
+            if enc_context.strip() == "":
+                enc = ()
+            else:
+                enc = tuple(encoder.encode(enc_context, add_special_tokens=True))
+                if enc and enc_bos is not None and enc[0] != enc_bos:
+                    enc = (enc_bos, *enc)
+            dec_overflow = (len(prefix_ids) + len(target) - 1) - decoder_limit
+            enc_overflow = len(enc) - encoder_limit
+            if dec_overflow <= 0 and enc_overflow <= 0:
+                break
+            if dec_overflow > 0 and cur_dec_budget > 0:
+                actual_dec_ctx = max(0, len(prefix_ids) - base_prefix_tokens)
+                cur_dec_budget = max(
+                    0, min(cur_dec_budget, actual_dec_ctx) - dec_overflow - 16
+                )
+                continue
+            if enc_overflow > 0 and cur_enc_budget > 0:
+                cur_enc_budget = max(
+                    0, min(cur_enc_budget, len(enc)) - enc_overflow - 16
+                )
+                continue
+            break
+        assert context_split is not None
+        if (
+            len(enc) <= encoder_limit
+            and len(prefix_ids) + len(target) - 1 <= decoder_limit
+            and (not use_line_numbers or context_split.dropped_block_count == 0)
+        ):
+            break
+    assert context_split is not None
+    return enc, prefix_ids, context_split
 
 
 def tokenize_context_task(
@@ -1652,6 +2047,7 @@ def tokenize_context_task(
     decoder_local_only: bool = False,
     local_window_lines: int | None = None,
     training_anti_shortcut: bool = False,
+    training_encoder_retrieval_aug: bool = False,
 ):
     use_disjoint = _use_disjoint_mode(row, disjoint_context)
     if decoder_local_only is False:
@@ -1660,15 +2056,63 @@ def tokenize_context_task(
         local_window_lines = row["local_window_lines"]
     if training_anti_shortcut is False:
         training_anti_shortcut = bool(row.get("training_anti_shortcut", False))
+    if training_encoder_retrieval_aug is False:
+        training_encoder_retrieval_aug = bool(row.get("training_encoder_retrieval_aug", False))
 
     target_text = row.get("target_text", row.get("target_patch"))
     if not isinstance(target_text, str) or not target_text:
         raise ValueError("empty_sft_target")
     eot_token_id = _resolve_eot_token_id(decoder)
+    if eot_token_id is None:
+        raise ValueError("context_task_special_tokens")
+
+    if spec.encoder is not None and use_disjoint and local_window_lines is None and training_encoder_retrieval_aug:
+        aug_row = _maybe_build_encoder_retrieval_row(row, decoder=decoder)
+        if aug_row is not None:
+            aug_target_ids = tuple(decoder.encode(aug_row["target_text"], add_special_tokens=False))
+            if aug_target_ids:
+                aug_target = aug_target_ids + (eot_token_id,)
+                aug_enc, aug_prefix_ids, _ = _tokenize_dynamic_disjoint_pair(
+                    aug_row,
+                    encoder=encoder,
+                    decoder=decoder,
+                    encoder_limit=encoder_limit,
+                    decoder_limit=decoder_limit,
+                    decoder_local_only=decoder_local_only,
+                    target=aug_target,
+                    training_anti_shortcut=True,
+                    dec_ctx_budget_override=0,
+                    allow_lexical_override=False,
+                )
+                if (
+                    aug_prefix_ids
+                    and aug_prefix_ids[0] == decoder.bos_token_id
+                    and (not aug_enc or aug_enc[0] == encoder.bos_token_id)
+                    and (decoder_local_only or len(aug_enc) > 0)
+                    and len(aug_enc) <= encoder_limit
+                    and len(aug_prefix_ids) + len(aug_target) - 1 <= decoder_limit
+                ):
+                    aug_metadata: dict[str, Any] = {
+                        "source": row["source"],
+                        "task_type": "retrieval",
+                        "disjoint_context": True,
+                        "is_unified_diff": False,
+                        "encoder_retrieval_aug": True,
+                    }
+                    if decoder_local_only:
+                        aug_metadata["decoder_local_only"] = True
+                    return TokenizedRepairExample(
+                        row["instance_id"],
+                        aug_enc,
+                        aug_prefix_ids,
+                        aug_target,
+                        metadata=aug_metadata,
+                    )
+
     # Encode target_text directly without apply_chat_template (which runs `| trim`) or
     # `.rstrip()`, preserving leading indentation and trailing newlines verbatim.
     target_body_ids = tuple(decoder.encode(target_text, add_special_tokens=False))
-    if eot_token_id is None or not target_body_ids:
+    if not target_body_ids:
         raise ValueError("context_task_special_tokens")
     target = target_body_ids + (eot_token_id,)
 
@@ -1687,93 +2131,6 @@ def tokenize_context_task(
             )
             prefix = _apply_decoder_chat_template(decoder, prompt_content)
             prefix_ids = tuple(decoder.encode(prefix, add_special_tokens=False))
-        else:
-            task_type = str(row.get("task_type") or "repair")
-            reserved_out = reserved_output_token_budget(task_type, decoder_limit=decoder_limit)
-            empty_split = DisjointContextSplit("", "", "", task_type=task_type)
-            base_prompt = task_prompt(
-                row,
-                paired=True,
-                disjoint_context=True,
-                decoder_local_only=decoder_local_only,
-                context_split=empty_split,
-            )
-            base_prefix_tokens = len(
-                decoder.encode(
-                    _apply_decoder_chat_template(decoder, base_prompt), add_special_tokens=False
-                )
-            )
-            dec_ctx_budget = max(0, decoder_limit - reserved_out - base_prefix_tokens - 16)
-            if training_anti_shortcut:
-                raw_ctx_tokens = _count_context_tokens(str(row.get("context") or ""), decoder)
-                dec_ctx_budget = _anti_shortcut_budget(
-                    row,
-                    dec_ctx_budget,
-                    task_type=task_type,
-                    raw_context_tokens=raw_ctx_tokens,
-                )
-            # When a rare training target exceeds the static public reserved_out budget
-            # (e.g. a 5,700-token completion), cap the initial fovea budget so overflow
-            # shifts cleanly to the encoder on iteration 0 while preserving 100% parity
-            # on normal rows (where len(target) <= reserved_out).
-            max_dec_ctx_for_target = max(0, decoder_limit - len(target) - base_prefix_tokens - 16)
-            init_dec_budget = min(dec_ctx_budget, max_dec_ctx_for_target)
-            init_enc_budget = max(0, encoder_limit - 16)
-            enc_bos = getattr(encoder, "bos_token_id", None)
-            prefix_ids = ()
-            for use_line_numbers in (True, False):
-                cur_dec_budget = init_dec_budget
-                cur_enc_budget = init_enc_budget
-                for _ in range(8):
-                    context_split = dynamic_sliding_bifocal_split(
-                        row,
-                        decoder_context_token_budget=cur_dec_budget,
-                        encoder_token_budget=cur_enc_budget,
-                        decoder_tokenizer=decoder,
-                        encoder_tokenizer=encoder if not decoder_local_only else decoder,
-                        number_lines=use_line_numbers,
-                    )
-                    prompt_content = task_prompt(
-                        row,
-                        paired=True,
-                        disjoint_context=True,
-                        decoder_local_only=decoder_local_only,
-                        context_split=context_split,
-                    )
-                    prefix = _apply_decoder_chat_template(decoder, prompt_content)
-                    prefix_ids = tuple(decoder.encode(prefix, add_special_tokens=False))
-                    enc_context = "" if decoder_local_only else context_split.encoder_context
-                    if enc_context.strip() == "":
-                        enc = ()
-                    else:
-                        enc = tuple(encoder.encode(enc_context, add_special_tokens=True))
-                        if enc and enc_bos is not None and enc[0] != enc_bos:
-                            enc = (enc_bos, *enc)
-                    dec_overflow = (len(prefix_ids) + len(target) - 1) - decoder_limit
-                    enc_overflow = len(enc) - encoder_limit
-                    if dec_overflow <= 0 and enc_overflow <= 0:
-                        break
-                    if dec_overflow > 0 and cur_dec_budget > 0:
-                        actual_dec_ctx = max(0, len(prefix_ids) - base_prefix_tokens)
-                        cur_dec_budget = max(
-                            0, min(cur_dec_budget, actual_dec_ctx) - dec_overflow - 16
-                        )
-                        continue
-                    if enc_overflow > 0 and cur_enc_budget > 0:
-                        cur_enc_budget = max(
-                            0, min(cur_enc_budget, len(enc)) - enc_overflow - 16
-                        )
-                        continue
-                    break
-                assert context_split is not None
-                if (
-                    len(enc) <= encoder_limit
-                    and len(prefix_ids) + len(target) - 1 <= decoder_limit
-                    and (not use_line_numbers or context_split.dropped_block_count == 0)
-                ):
-                    break
-        assert context_split is not None
-        if local_window_lines is not None:
             enc_context = "" if decoder_local_only else context_split.encoder_context
             if enc_context.strip() == "":
                 enc = ()
@@ -1782,6 +2139,17 @@ def tokenize_context_task(
                 enc_bos = getattr(encoder, "bos_token_id", None)
                 if enc and enc_bos is not None and enc[0] != enc_bos:
                     enc = (enc_bos, *enc)
+        else:
+            enc, prefix_ids, context_split = _tokenize_dynamic_disjoint_pair(
+                row,
+                encoder=encoder,
+                decoder=decoder,
+                encoder_limit=encoder_limit,
+                decoder_limit=decoder_limit,
+                decoder_local_only=decoder_local_only,
+                target=target,
+                training_anti_shortcut=training_anti_shortcut,
+            )
     else:
         if decoder_local_only:
             enc = ()

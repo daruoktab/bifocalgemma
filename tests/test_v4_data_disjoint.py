@@ -968,3 +968,125 @@ def test_mixed_pool_v4_admits_foundation_before_patch_and_quarantines_context_po
     loaded_2, _ = orig_loader(out_dir_2)
     assert "ctx-blocked-ds" not in {r["instance_id"] for r in loaded_2["train"] + loaded_2["dev"]}
     assert manifest_2["report"]["rejections"]["blocked_v4_dataset"] >= 1
+
+
+def test_curated_sft_preserves_shared_schedule_baseline_parity_and_dev_split(tmp_path):
+    from bifocalgemma.data.offline_sft import load_curated_pool
+    from bifocalgemma.training import curated_sft as cs_mod
+    from bifocalgemma.training.schedule import build_shared_schedule
+
+    code_lines = [
+        'SERVICE_TOKEN_TTL = "86400s"',
+        "def resolve_cluster_epoch(node_id: int, quorum: int) -> int:",
+        "    return (node_id * 31) ^ quorum",
+    ] + [f"def worker_step_{i}(x): return x + {i}" for i in range(1, 160)]
+    long_ctx = "### File: cluster.py\n" + "\n".join(code_lines)
+
+    train_rows = [
+        {
+            "role": "train",
+            "pool_split": "train",
+            "record_type": "context_sft_v1",
+            "context_format": "v4",
+            "disjoint_context": True,
+            "task_type": "long_context_qa" if i % 2 == 0 else "repair",
+            "instance_id": f"curated-train-{i}",
+            "group": f"org/repo-{i}",
+            "instruction": "What does resolve_cluster_epoch return?",
+            "context": long_ctx,
+            "target_text": "(node_id * 31) ^ quorum"
+            if i % 2 == 0
+            else "diff --git a/cluster.py b/cluster.py\n-    pass\n+    return 1\n",
+            "source": "nebius/SWE-rebench-V2",
+            "source_key": "swe_rebench_v2",
+            "source_revision": "a" * 40,
+            "snapshot_sha256": "b" * 64,
+            "commit": "c" * 40,
+            "repos": f"org/repo-{i}",
+            "license": "mit",
+            "token_lengths": {"encoder": 1200, "target": 12},
+            "context_selection": {"gold_used": False, "windows": [{"path": "cluster.py"}]},
+            "context_source_code_license_evidence": [
+                {"path": "cluster.py", "licenses": [{"license": "mit", "sha256": "d" * 64}]}
+            ],
+        }
+        for i in range(24)
+    ]
+    dev_rows = [
+        {
+            **train_rows[0],
+            "pool_split": "dev",
+            "instance_id": "curated-dev-0",
+            "group": "org/dev-repo",
+            "repos": "org/dev-repo",
+        }
+    ]
+    pool_dir = tmp_path / "pool"
+    pool_dir.mkdir()
+    for split, items in (("train", train_rows), ("dev", dev_rows)):
+        (pool_dir / f"{split}.jsonl").write_text(
+            "\n".join(json.dumps(r) for r in items) + "\n", encoding="utf-8"
+        )
+    from bifocalgemma.data.offline_sft import curated_pool_digest, stable_fingerprint
+
+    manifest = {
+        "format": "bifocalgemma_curated_pool_v1",
+        "files": {
+            "train.jsonl": curated_pool_digest(pool_dir / "train.jsonl"),
+            "dev.jsonl": curated_pool_digest(pool_dir / "dev.jsonl"),
+        },
+        "record_ids": {
+            "train": [r["instance_id"] for r in train_rows],
+            "dev": [r["instance_id"] for r in dev_rows],
+        },
+        "report": {
+            "disjoint_context": True,
+            "context_format": "v4",
+            "tokens": {"limits": {"encoder": 8192, "pair_decoder": 4096, "baseline_decoder": 16384}},
+        },
+    }
+    manifest["fingerprint"] = stable_fingerprint(manifest)
+    (pool_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    tok = _CharTokenizer()
+    orig_loader = cs_mod.load_verified_tokenizer
+    try:
+        setattr(
+            cs_mod,
+            "load_verified_tokenizer",
+            lambda checkpoint, tokenizer_cache: (
+                tok,
+                {"model_id": checkpoint.model_id, "files": {"tokenizer.json": "a" * 64}},
+            ),
+        )
+        tok_cache = tmp_path / "tok_cache"
+        tr_pair, dev_pair, m_pair = prepare_curated_training(EXPERIMENT_SPECS[0], pool_dir, tok_cache)
+        tr_local, _, _ = prepare_curated_training(
+            EXPERIMENT_SPECS[0], pool_dir, tok_cache, decoder_local_only=True
+        )
+        tr_base, dev_base, m_base = prepare_curated_training(EXPERIMENT_SPECS[4], pool_dir, tok_cache)
+
+        # Identical SharedSchedule across Bifocal and Baseline
+        sched_pair = build_shared_schedule(
+            m_pair["schedule_records"], dataset_identity={"pool": m_pair["pool_fingerprint"]}
+        )
+        sched_base = build_shared_schedule(
+            m_base["schedule_records"], dataset_identity={"pool": m_base["pool_fingerprint"]}
+        )
+        assert sched_pair.signature == sched_base.signature
+        assert [x.instance_id for x in tr_pair] == [x.instance_id for x in tr_base]
+
+        # 3-way decoder_prefix_ids parity when local_window_lines is None & decoder_local_only=True
+        assert [x.decoder_prefix_ids for x in tr_pair] == [x.decoder_prefix_ids for x in tr_local]
+        assert all(x.encoder_ids == () for x in tr_local)
+
+        # Baseline never receives encoder_retrieval_aug or encoder_ids
+        assert all(x.encoder_ids == () for x in tr_base)
+        assert all(not x.metadata.get("encoder_retrieval_aug") for x in tr_base)
+        # Dev split never receives encoder_retrieval_aug
+        assert len(dev_pair) == len(dev_base) == 1
+        assert not dev_pair[0].metadata.get("encoder_retrieval_aug")
+        # Bifocal train activates encoder cross-attention on long contexts
+        assert any(len(x.encoder_ids) > 0 for x in tr_pair)
+    finally:
+        cs_mod.load_verified_tokenizer = orig_loader

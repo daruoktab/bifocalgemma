@@ -610,3 +610,152 @@ def test_tokenize_context_task_encoder_overflow_falls_back_to_unnumbered():
     assert len(ex.decoder_prefix_ids) + len(ex.target_ids) - 1 <= 180
     assert len(ex.encoder_ids) <= 340
     assert any("TAIL_TOKEN_SENTINEL = 777" in t for t in tok.encoded_texts[-4:])
+
+
+def test_training_anti_shortcut_disables_qa_lexical_routing_and_strips_duplicate_question():
+    tok = _RecordingTokenizer()
+    pair_spec = make_experiment_spec("2it-2it")
+    base_spec = make_experiment_spec("e2b-it")
+
+    code_lines = [f"def distractor_{i}(x): return x + {i}" for i in range(1, 220)]
+    code_lines[180] = "def needle_compute_z9(val): return val * 77  # UNIQUE_ANCHOR_Z9"
+    body = "### File: mod.py\n" + "\n".join(code_lines)
+    question = "What does needle_compute_z9 return?"
+    row = {
+        "instance_id": "qa-anti-lex-0",
+        "task_type": "long_context_qa",
+        "source": "zai-org/LongAlign-10k",
+        "instruction": f"Repository: demo\nQuestion: {question}",
+        "context": f"{body}\n\nQuestion: {question}",
+        "target_text": "val * 77",
+        "disjoint_context": True,
+    }
+
+    split = dynamic_sliding_bifocal_split(
+        row,
+        decoder_context_token_budget=512,
+        encoder_token_budget=8192,
+        decoder_tokenizer=tok,
+        encoder_tokenizer=tok,
+        allow_lexical_routing=False,
+    )
+    assert f"Question: {question}" not in split.encoder_context
+    assert f"Question: {question}" not in split.decoder_local_context
+
+    # Across 20 QA IDs with training_anti_shortcut=True, NONE should leak needle_compute_z9 into
+    # decoder_prefix_ids via lexical routing, and >= 40% should have non-empty encoder_ids.
+    leaked_to_decoder = 0
+    non_empty_encoder = 0
+    for idx in range(20):
+        tok.chat_prompts.clear()
+        qa_row = {**row, "instance_id": f"qa-anti-lex-{idx}"}
+        ex = tokenize_context_task(
+            qa_row,
+            pair_spec,
+            tok,
+            tok,
+            encoder_limit=8192,
+            decoder_limit=4096,
+            training_anti_shortcut=True,
+        )
+        assert len(ex.encoder_ids) > 0
+        non_empty_encoder += 1
+        if "UNIQUE_ANCHOR_Z9" in tok.chat_prompts[-1]:
+            leaked_to_decoder += 1
+
+    assert non_empty_encoder == 20
+    assert leaked_to_decoder == 0
+
+    # Decoder-only baseline must remain completely unaffected by training_anti_shortcut.
+    base_no_anti = tokenize_context_task(
+        row, base_spec, None, tok, encoder_limit=8192, decoder_limit=8192, training_anti_shortcut=False
+    )
+    base_with_anti = tokenize_context_task(
+        row, base_spec, None, tok, encoder_limit=8192, decoder_limit=8192, training_anti_shortcut=True
+    )
+    assert base_no_anti == base_with_anti
+
+
+def test_encoder_retrieval_augmentation_is_deterministic_zero_leak_and_falls_back_cleanly():
+    from bifocalgemma.data.context_tasks import _extract_retrieval_candidates
+
+    tok = _RecordingTokenizer()
+    pair_spec = make_experiment_spec("2it-2it")
+
+    # Build a >=512-token code context with real assignments, function headers, and unique lines,
+    # plus blocked RepoNIAH strings that must never be selected as augmentation targets.
+    lines = [
+        'SECRET_KEY = "alpha_bravo_999_forbidden"',
+        "class ServiceModule_0:",
+        "    pass",
+        'DEFAULT_RETRY_ENDPOINT = "https://internal.service.local/v2/retry"',
+        "def compute_shard_checksum(payload_bytes: bytes, salt: int) -> str:",
+        "    return hex(len(payload_bytes) ^ salt)",
+    ]
+    lines.extend(
+        f"def helper_worker_{i}(arg_val_{i}): return arg_val_{i} + {i * 3}" for i in range(1, 140)
+    )
+    context = "### File: service.py\n" + "\n".join(lines)
+
+    cands = _extract_retrieval_candidates(context)
+    assert cands
+    assert all("SECRET_KEY" not in instr and "alpha_bravo" not in tgt for _, instr, tgt in cands)
+    assert all("ServiceModule_" not in tgt for _, _, tgt in cands)
+
+    augmented_count = 0
+    for idx in range(60):
+        tok.chat_prompts.clear()
+        row = {
+            "instance_id": f"ret-aug-row-{idx}",
+            "task_type": "repair",
+            "source": "nebius/SWE-rebench-V2",
+            "instruction": "Fix checksum calculation",
+            "context": context,
+            "target_text": "diff --git a/service.py b/service.py\n-    pass\n+    return ''\n",
+            "disjoint_context": True,
+        }
+        ex_a = tokenize_context_task(
+            row,
+            pair_spec,
+            tok,
+            tok,
+            encoder_limit=8192,
+            decoder_limit=4096,
+            training_anti_shortcut=True,
+            training_encoder_retrieval_aug=True,
+        )
+        ex_b = tokenize_context_task(
+            row,
+            pair_spec,
+            tok,
+            tok,
+            encoder_limit=8192,
+            decoder_limit=4096,
+            training_anti_shortcut=True,
+            training_encoder_retrieval_aug=True,
+        )
+        assert ex_a == ex_b
+        if ex_a.metadata.get("encoder_retrieval_aug"):
+            augmented_count += 1
+            assert ex_a.metadata["task_type"] == "retrieval"
+            assert ex_a.metadata["is_unified_diff"] is False
+            assert len(ex_a.encoder_ids) > 0
+            # Decoder local context must be empty: no file header or code lines in decoder prompt
+            assert "### File:" not in tok.chat_prompts[-1]
+            assert "arg_val_" not in tok.chat_prompts[-1]
+            assert "payload_bytes" not in tok.chat_prompts[-1]
+
+            # Tight encoder_limit forces fallback to original row without raising
+            fallback = tokenize_context_task(
+                row,
+                pair_spec,
+                tok,
+                tok,
+                encoder_limit=128,
+                decoder_limit=4096,
+                training_anti_shortcut=True,
+                training_encoder_retrieval_aug=True,
+            )
+            assert fallback.instance_id == row["instance_id"]
+
+    assert 1 <= augmented_count <= 20

@@ -65,7 +65,7 @@ def prepare_curated_training(
             48 if local_window_lines is None else local_window_lines
         )
     if spec.encoder is not None:
-        cache_identity["tokenization_policy"] = "dynamic_sliding_bifocal_v4"
+        cache_identity["tokenization_policy"] = "dynamic_sliding_bifocal_v4_ep2"
 
     train_ids = {r["instance_id"] for r in rows["train"]}
 
@@ -80,6 +80,9 @@ def prepare_curated_training(
             if local_window_lines is not None:
                 enriched["local_window_lines"] = local_window_lines
             enriched["training_anti_shortcut"] = split_is_train and spec.encoder is not None
+            enriched["training_encoder_retrieval_aug"] = (
+                split_is_train and spec.encoder is not None and local_window_lines is None
+            )
         elif disjoint_context is False:
             enriched["disjoint_context"] = False
         if decoder_local_only:
