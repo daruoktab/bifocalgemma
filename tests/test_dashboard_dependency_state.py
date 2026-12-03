@@ -115,12 +115,12 @@ def test_matrix_launcher_upload_and_repeated_setup_with_preloaded_marimo(
     versions, calls = dependency_state
     # Exercise the actual standalone launcher and its runpy-loaded helper with
     # full matrix pins, like an uploaded notebook whose marimo is already active.
-    versions.update(marimo="0.25.2", wigglystuff="0.5.36")
+    versions.update(marimo="0.26.0", wigglystuff="0.6.2")
     if not marimo_metadata_available:
         # Molab can inherit its live marimo module from the host while the
         # selected /tmp/uv-venv has no marimo distribution metadata yet.
         versions.pop("marimo")
-    assert marimo.__version__ == "0.25.2"
+    assert marimo.__version__ == "0.26.0"
     monkeypatch.setitem(sys.modules, "marimo", marimo)
     monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.chdir(tmp_path)
@@ -189,7 +189,7 @@ def test_matrix_launcher_preserves_reported_molab_host_widget_versions(
             constraints = dict(line.split("==", 1) for line in path.read_text().splitlines())
         observed_constraints.append(constraints)
         result = installer(command, **kwargs)
-        if "wigglystuff==0.5.36" in command:
+        if "wigglystuff==0.6.2" in command:
             # This is the unconstrained result in the user's actual uv log.
             for name, latest in {"ipywidgets": "8.1.9", "traitlets": "5.16.1"}.items():
                 versions[name] = constraints.get(name, latest)
@@ -214,7 +214,7 @@ def test_changed_ui_constraint_profile_cannot_bypass_pending_restart(
     monkeypatch, tmp_path, dependency_state
 ):
     versions, calls = dependency_state
-    pins = {**BASE_PINS, "marimo": "0.25.2"}
+    pins = {**BASE_PINS, "marimo": "0.26.0"}
     monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(__version__="2.15.0"))
     with pytest.raises(RuntimeError, match="Restart"):
         bootstrap_notebook_dependencies(pins, reinstall=False, state_directory=str(tmp_path))

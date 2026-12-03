@@ -1,10 +1,10 @@
 # /// script
 # requires-python = ">=3.12,<3.14"
 # dependencies = [
-#     "marimo==0.25.2", "torch==2.15.0", "torchvision==0.29.2",
-#     "transformers==5.22.1", "huggingface-hub==2.4.0", "safetensors==0.8.0",
-#     "tokenizers==0.23.3", "pyarrow==26.0.0", "numpy==2.5.4", "pytest==9.2.0",
-#     "psutil==7.2.2", "PyYAML>=6.0",
+#     "marimo==0.26.0", "torch==2.15.0", "torchvision==0.29.2",
+#     "transformers==5.25.0", "huggingface-hub==2.5.0", "safetensors==0.8.0",
+#     "tokenizers==0.23.3", "pyarrow==26.0.1", "numpy==2.5.5", "pytest==9.2.0",
+#     "psutil==7.2.2", "PyYAML>=6.0.4",
 # ]
 # [tool.uv.sources]
 # torch = [{ index = "pytorch-cu132" }]
@@ -16,7 +16,7 @@
 # ///
 import marimo
 
-__generated_with = "0.25.2"
+__generated_with = "0.26.0"
 app = marimo.App(width="full")
 
 

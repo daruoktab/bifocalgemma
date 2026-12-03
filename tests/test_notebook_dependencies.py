@@ -225,7 +225,7 @@ def test_active_matrix_notebooks_pin_dependencies_and_gate_bifocalgemma_imports(
         text = path.read_text(encoding="utf-8")
         assert '# requires-python = ">=3.12,<3.14"' in text
         assert '"torch==2.15.0"' in text
-        assert '"transformers==5.22.1"' in text
+        assert '"transformers==5.25.0"' in text
         assert 'launcher["prepare_runtime"](runtime_root)' in text
         assert 'assert dependency_runtime["status"] == "READY"' in text
         tree = ast.parse(text, filename=str(path))
