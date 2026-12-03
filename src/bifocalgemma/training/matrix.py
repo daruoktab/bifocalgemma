@@ -218,9 +218,9 @@ def _resolve_profile_settings(profile: str | None, *, family: str | None = None)
         v4_accum = int(getattr(_config, "V4_ACCUMULATION", ACCUMULATION))
         is_bifocal = family is not None and family != "decoder_only"
         v4_namespace = (
-            str(getattr(_config, "V4_BIFOCAL_RUN_NAMESPACE", "sliding-bifocal-v4"))
+            str(getattr(_config, "V4_BIFOCAL_RUN_NAMESPACE", "sliding-bifocal-v4-ep2"))
             if is_bifocal
-            else str(getattr(_config, "V4_MATRIX_RUN_NAMESPACE", "versionless-repair-v4"))
+            else str(getattr(_config, "V4_MATRIX_RUN_NAMESPACE", "versionless-repair-v4-ep2"))
         )
         return {
             "profile": "v4",
@@ -229,7 +229,7 @@ def _resolve_profile_settings(profile: str | None, *, family: str | None = None)
             "collection": str(getattr(_config, "V4_COLLECTION", V4_COLLECTION)),
             "batch_size": v4_batch,
             "accumulation": v4_accum,
-            "default_epochs": float(getattr(_config, "V4_NUM_EPOCHS", 1.5)),
+            "default_epochs": float(getattr(_config, "V4_NUM_EPOCHS", 2.0)),
             "base_examples": int(
                 getattr(
                     _config,
@@ -237,7 +237,7 @@ def _resolve_profile_settings(profile: str | None, *, family: str | None = None)
                     getattr(_config, "TOTAL_EXAMPLES", TOTAL_STEPS * v4_batch * v4_accum),
                 )
             ),
-            "default_stage1_fraction": float(getattr(_config, "V4_STAGE1_FRACTION", 0.06)),
+            "default_stage1_fraction": float(getattr(_config, "V4_STAGE1_FRACTION", 0.15)),
             "benchmarks": list(getattr(_config, "V4_BENCHMARKS", V4_BENCHMARKS)),
             "run_namespace": v4_namespace,
         }
@@ -1626,7 +1626,7 @@ def run_matrix_training(
             if resolved_epochs == 1
             else f"shared_multi_epoch_v1:{resolved_epochs}"
         ),
-        "loss_policy": "task_gated_diff_marker_v2",
+        "loss_policy": "task_gated_diff_marker_v3",
         "loss_reduction": resolved_loss_reduction,
         "loss_length_cap": resolved_length_cap,
         "schedule_mode": contract["schedule_mode"],
@@ -1914,7 +1914,7 @@ def run_matrix_training(
         "realized_id_order_sha256": stable_fingerprint(
             shared_schedule.ordered_ids[: shared_schedule.validate_cursor(resolved_total)]
         ),
-        "loss_policy": "task_gated_diff_marker_v2",
+        "loss_policy": "task_gated_diff_marker_v3",
         "loss_reduction": resolved_loss_reduction,
         "loss_length_cap": resolved_length_cap,
         "num_epochs": resolved_epochs,

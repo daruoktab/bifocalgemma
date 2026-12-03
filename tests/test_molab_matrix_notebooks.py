@@ -77,7 +77,7 @@ EXPECTED_MODELS = {
         "decoder_rev": "3e22461f65e89153144f8adb70e3b8c2cc9845a7",
         "family": "symmetric",
         "repo": "daruokta/bifocalgemma-2base-2it",
-        "subfolder": "sliding-v4",
+        "subfolder": "sliding-v4-ep2",
     },
     "2it-2it": {
         "encoder_id": "google/gemma-4-E2B-it",
@@ -86,7 +86,7 @@ EXPECTED_MODELS = {
         "decoder_rev": "3e22461f65e89153144f8adb70e3b8c2cc9845a7",
         "family": "symmetric",
         "repo": "daruokta/bifocalgemma-2it-2it",
-        "subfolder": "sliding-v4",
+        "subfolder": "sliding-v4-ep2",
     },
     "4base-4it": {
         "encoder_id": "google/gemma-4-E4B",
@@ -95,7 +95,7 @@ EXPECTED_MODELS = {
         "decoder_rev": "ee0ef6023621cff504d758262d4e04895a5af4a2",
         "family": "symmetric",
         "repo": "daruokta/bifocalgemma-4base-4it",
-        "subfolder": "sliding-v4",
+        "subfolder": "sliding-v4-ep2",
     },
     "4it-4it": {
         "encoder_id": "google/gemma-4-E4B-it",
@@ -104,7 +104,7 @@ EXPECTED_MODELS = {
         "decoder_rev": "ee0ef6023621cff504d758262d4e04895a5af4a2",
         "family": "symmetric",
         "repo": "daruokta/bifocalgemma-4it-4it",
-        "subfolder": "sliding-v4",
+        "subfolder": "sliding-v4-ep2",
     },
     "4base-2it": {
         "encoder_id": "google/gemma-4-E4B",
@@ -113,7 +113,7 @@ EXPECTED_MODELS = {
         "decoder_rev": "3e22461f65e89153144f8adb70e3b8c2cc9845a7",
         "family": "asymmetric",
         "repo": "daruokta/bifocalgemma-4base-2it",
-        "subfolder": "sliding-v4",
+        "subfolder": "sliding-v4-ep2",
     },
     "4it-2it": {
         "encoder_id": "google/gemma-4-E4B-it",
@@ -122,7 +122,7 @@ EXPECTED_MODELS = {
         "decoder_rev": "3e22461f65e89153144f8adb70e3b8c2cc9845a7",
         "family": "asymmetric",
         "repo": "daruokta/bifocalgemma-4it-2it",
-        "subfolder": "sliding-v4",
+        "subfolder": "sliding-v4-ep2",
     },
     "2base-4it": {
         "encoder_id": "google/gemma-4-E2B",
@@ -131,7 +131,7 @@ EXPECTED_MODELS = {
         "decoder_rev": "ee0ef6023621cff504d758262d4e04895a5af4a2",
         "family": "asymmetric",
         "repo": "daruokta/bifocalgemma-2base-4it",
-        "subfolder": "sliding-v4",
+        "subfolder": "sliding-v4-ep2",
     },
     "2it-4it": {
         "encoder_id": "google/gemma-4-E2B-it",
@@ -140,7 +140,7 @@ EXPECTED_MODELS = {
         "decoder_rev": "ee0ef6023621cff504d758262d4e04895a5af4a2",
         "family": "asymmetric",
         "repo": "daruokta/bifocalgemma-2it-4it",
-        "subfolder": "sliding-v4",
+        "subfolder": "sliding-v4-ep2",
     },
     "e2b-it": {
         "encoder_id": None,
@@ -149,7 +149,7 @@ EXPECTED_MODELS = {
         "decoder_rev": "3e22461f65e89153144f8adb70e3b8c2cc9845a7",
         "family": "decoder_only",
         "repo": "daruokta/bifocalgemma-e2b-it",
-        "subfolder": "latest",
+        "subfolder": "v4-ep2",
     },
     "e4b-it": {
         "encoder_id": None,
@@ -158,7 +158,7 @@ EXPECTED_MODELS = {
         "decoder_rev": "ee0ef6023621cff504d758262d4e04895a5af4a2",
         "family": "decoder_only",
         "repo": "daruokta/bifocalgemma-e4b-it",
-        "subfolder": "latest",
+        "subfolder": "v4-ep2",
     },
 }
 
@@ -217,9 +217,9 @@ def test_matrix_v4_profile_curriculum_and_benchmarks():
         V4_TOTAL_STEPS,
     )
 
-    assert V4_TOTAL_STEPS == 4494
+    assert V4_TOTAL_STEPS == 5992
     assert V4_STAGE1_STEPS == 899
-    assert V4_STAGE2_STEPS == 3595
+    assert V4_STAGE2_STEPS == 5093
     assert V4_STAGE1_STEPS + V4_STAGE2_STEPS == V4_TOTAL_STEPS
     assert V4_EFFECTIVE_BATCH == 16
     assert len(V4_BENCHMARKS) == 10
@@ -452,12 +452,13 @@ def test_v3_partitioned_optimizer_weight_decay_invariants():
     configure_full_rank_cross_attention(model)
     stage_groups, _ = configure_matrix_stage(model, policy, freeze_decoder=False, total_steps=100)
     stage_groups_by_name = {g["name"]: g for g in stage_groups}
-    assert stage_groups_by_name["bridge_mlp"]["weight_decay"] == 1e-4
+    assert stage_groups_by_name["bridge_mlp"]["weight_decay"] == 1e-2
     assert stage_groups_by_name["cross_gate_scalars"]["weight_decay"] == 0.0
     assert stage_groups_by_name["cross_gate_proj"]["weight_decay"] == 0.0
     assert stage_groups_by_name["cross_kv_proj"]["weight_decay"] == 0.0
-    assert stage_groups_by_name["encoder_lora"]["weight_decay"] == 0.0
-    assert stage_groups_by_name["decoder_lora"]["weight_decay"] == 0.0
+    expected_lora_wd = policy["groups"]["decoder_lora"]["weight_decay"]
+    assert stage_groups_by_name["encoder_lora"]["weight_decay"] == expected_lora_wd
+    assert stage_groups_by_name["decoder_lora"]["weight_decay"] == expected_lora_wd
 
     opt = build_bifocalgemma_v3_optimizer(model, weight_decay_bridge=1e-4)
     groups_by_name = {g["name"]: g for g in opt.param_groups}
@@ -465,8 +466,8 @@ def test_v3_partitioned_optimizer_weight_decay_invariants():
     assert groups_by_name["cross_gate_scalars"]["weight_decay"] == 0.0
     assert groups_by_name["cross_gate_proj"]["weight_decay"] == 0.0
     assert groups_by_name["cross_kv_proj"]["weight_decay"] == 0.0
-    assert groups_by_name["encoder_lora"]["weight_decay"] == 0.0
-    assert groups_by_name["decoder_lora"]["weight_decay"] == 0.0
+    assert groups_by_name["encoder_lora"]["weight_decay"] == expected_lora_wd
+    assert groups_by_name["decoder_lora"]["weight_decay"] == expected_lora_wd
 
 
 def test_anti_forgetting_curriculum_balances_comprehension_and_preserves_length():
@@ -1247,7 +1248,7 @@ def test_baseline_notebooks_contain_no_two_stage_or_bridge_labels():
         for term in forbidden:
             assert term.lower() not in code.lower(), f"Forbidden term {term!r} found in {fname}"
         assert "Baseline Decoder-Only Causal LM (Full Decoder SFT)" in code
-        assert "Full Decoder SFT = 4,494 steps terbuka penuh" in code
+        assert "Full Decoder SFT = 5,992 steps terbuka penuh" in code
         assert "Runtime Baseline siap" in code
         assert "Full Decoder SFT & dynamic benchmark batching aktif." in code
 
@@ -1257,7 +1258,7 @@ def test_paired_notebooks_contain_bifocalgemma_and_two_stage_labels():
         code = (ROOT / "notebooks" / fname).read_text(encoding="utf-8")
         assert "SwiGLUDualGateBridge" in code
         assert (
-            "Stage 1 Warmup (20%, 899 steps) + Stage 2 Joint SFT (80%, 3,595 steps) = 4,494 steps"
+            "Stage 1 Warmup (15%, 899 steps) + Stage 2 Joint SFT (85%, 5,093 steps) = 5,992 steps"
             in code
         )
         assert "Runtime BifocalGemma siap" in code

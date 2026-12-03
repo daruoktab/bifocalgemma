@@ -170,12 +170,12 @@ BENCHMARK_SAMPLE_SEED = 17
 HEAVY_BENCHMARK_SAMPLE_LIMIT = 100
 GATE_INIT_TANH = 0.15
 GATE_INIT_ATANH = math.atanh(GATE_INIT_TANH)
-LEARNABLE_CROSS_SCALE = False
+LEARNABLE_CROSS_SCALE = True
 DECOUPLE_FULL_ATTN_CROSS_KV = True
 
 # V4 training and benchmark parity constants (legacy v3 constants above retained for resume compat).
-V4_MATRIX_RUN_NAMESPACE = "versionless-repair-v4"
-V4_BIFOCAL_RUN_NAMESPACE = "sliding-bifocal-v4"
+V4_MATRIX_RUN_NAMESPACE = "versionless-repair-v4-ep2"
+V4_BIFOCAL_RUN_NAMESPACE = "sliding-bifocal-v4-ep2"
 V4_LAMBDA_PTR_STAGE1 = 0.10
 V4_LAMBDA_PTR_STAGE2 = 0.03
 V4_DATASET_REVISION = "4b8d6b366d68c4c89feaf450407ebe2b51e87379"
@@ -183,13 +183,28 @@ V4_COLLECTION = "mixed_context_enc32k_dec8k_v4"
 V4_EFFECTIVE_BATCH = 16
 V4_BATCH_SIZE = 2
 V4_ACCUMULATION = 8
-V4_STAGE1_FRACTION = 0.20
-V4_NUM_EPOCHS = 1.5
+V4_STAGE1_FRACTION = 0.15
+V4_NUM_EPOCHS = 2.0
 V4_TOTAL_EXAMPLES = 47932
-V4_TOTAL_STEPS = 4494
+V4_TOTAL_STEPS = 5992
 V4_STAGE1_STEPS = 899
-V4_STAGE2_STEPS = 3595
+V4_STAGE2_STEPS = 5093
 V4_HEAVY_BENCHMARK_SAMPLE_LIMIT = 500
+LOSS_REDUCTION = "length_capped"
+LOSS_LENGTH_CAP = 256
+
+# V4 2.0-epoch optimization & anti-overfitting constants.
+LR_CROSS_GATE_SCALARS = 1e-3
+CROSS_GATE_SCALARS_CLIP_NORM = 1.0
+WEIGHT_DECAY_BRIDGE_MLP = 1e-2
+WEIGHT_DECAY_LORA = 0.01
+V4_LORA_DROPOUT = 0.05
+LR_DECODER_LORA = 3e-5
+LR_ENCODER_LORA = 6e-5
+MIN_LR_RATIO = 0.05
+WSD_DECAY_FRACTION = 0.30
+LORA_WARMUP_RATIO = 0.05
+ALIGNMENT_WARMUP_RATIO = 0.03
 
 EXTERNAL_COMPARISON_MODELS: dict[str, dict[str, Any]] = {
     "gemma-4-e2b-it": {
@@ -257,7 +272,7 @@ MATRIX_MODELS: dict[str, dict[str, Any]] = {
         "decoder_size": "E2B",
         "decoder_role": "decoder_it",
         "repo": "daruokta/bifocalgemma-2base-2it",
-        "subfolder": "sliding-v4",
+        "subfolder": "sliding-v4-ep2",
     },
     "2it-2it": {
         "title": "BifocalGemma · 2IT → 2IT (Symmetric)",
@@ -271,7 +286,7 @@ MATRIX_MODELS: dict[str, dict[str, Any]] = {
         "decoder_size": "E2B",
         "decoder_role": "decoder_it",
         "repo": "daruokta/bifocalgemma-2it-2it",
-        "subfolder": "sliding-v4",
+        "subfolder": "sliding-v4-ep2",
     },
     "4base-4it": {
         "title": "BifocalGemma · 4Base → 4IT (Symmetric)",
@@ -285,7 +300,7 @@ MATRIX_MODELS: dict[str, dict[str, Any]] = {
         "decoder_size": "E4B",
         "decoder_role": "decoder_it",
         "repo": "daruokta/bifocalgemma-4base-4it",
-        "subfolder": "sliding-v4",
+        "subfolder": "sliding-v4-ep2",
     },
     "4it-4it": {
         "title": "BifocalGemma · 4IT → 4IT (Symmetric)",
@@ -299,7 +314,7 @@ MATRIX_MODELS: dict[str, dict[str, Any]] = {
         "decoder_size": "E4B",
         "decoder_role": "decoder_it",
         "repo": "daruokta/bifocalgemma-4it-4it",
-        "subfolder": "sliding-v4",
+        "subfolder": "sliding-v4-ep2",
     },
     "4base-2it": {
         "title": "BifocalGemma · 4Base → 2IT (Asymmetric)",
@@ -313,7 +328,7 @@ MATRIX_MODELS: dict[str, dict[str, Any]] = {
         "decoder_size": "E2B",
         "decoder_role": "decoder_it",
         "repo": "daruokta/bifocalgemma-4base-2it",
-        "subfolder": "sliding-v4",
+        "subfolder": "sliding-v4-ep2",
     },
     "4it-2it": {
         "title": "BifocalGemma · 4IT → 2IT (Asymmetric)",
@@ -327,7 +342,7 @@ MATRIX_MODELS: dict[str, dict[str, Any]] = {
         "decoder_size": "E2B",
         "decoder_role": "decoder_it",
         "repo": "daruokta/bifocalgemma-4it-2it",
-        "subfolder": "sliding-v4",
+        "subfolder": "sliding-v4-ep2",
     },
     "2base-4it": {
         "title": "BifocalGemma · 2Base → 4IT (Asymmetric)",
@@ -341,7 +356,7 @@ MATRIX_MODELS: dict[str, dict[str, Any]] = {
         "decoder_size": "E4B",
         "decoder_role": "decoder_it",
         "repo": "daruokta/bifocalgemma-2base-4it",
-        "subfolder": "sliding-v4",
+        "subfolder": "sliding-v4-ep2",
     },
     "2it-4it": {
         "title": "BifocalGemma · 2IT → 4IT (Asymmetric)",
@@ -355,7 +370,7 @@ MATRIX_MODELS: dict[str, dict[str, Any]] = {
         "decoder_size": "E4B",
         "decoder_role": "decoder_it",
         "repo": "daruokta/bifocalgemma-2it-4it",
-        "subfolder": "sliding-v4",
+        "subfolder": "sliding-v4-ep2",
     },
     "e2b-it": {
         "title": "BifocalGemma · Baseline E2B-IT (Decoder-Only)",
@@ -369,7 +384,7 @@ MATRIX_MODELS: dict[str, dict[str, Any]] = {
         "decoder_size": "E2B",
         "decoder_role": "decoder_it",
         "repo": "daruokta/bifocalgemma-e2b-it",
-        "subfolder": "latest",
+        "subfolder": "v4-ep2",
     },
     "e4b-it": {
         "title": "BifocalGemma · Baseline E4B-IT (Decoder-Only)",
@@ -383,7 +398,7 @@ MATRIX_MODELS: dict[str, dict[str, Any]] = {
         "decoder_size": "E4B",
         "decoder_role": "decoder_it",
         "repo": "daruokta/bifocalgemma-e4b-it",
-        "subfolder": "latest",
+        "subfolder": "v4-ep2",
     },
 }
 

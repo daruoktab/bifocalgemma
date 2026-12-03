@@ -39,9 +39,9 @@ def _write_ready_ckpt(train_dir: Path, step: int) -> Path:
 
 
 def test_v4_milestone_checkpoints_survive_pruning_and_hub_retention(tmp_path: Path, monkeypatch):
-    """V4 stage1 (899) and total (4494) checkpoints must survive Stage 2 pruning and Hub sync."""
+    """V4 stage1 (899) and total (5992) checkpoints must survive Stage 2 pruning and Hub sync."""
     train_dir = tmp_path / "training"
-    for step in (899, 1000, 2000, 3000, 4494):
+    for step in (899, 1000, 2000, 3000, 5992):
         _write_ready_ckpt(train_dir, step)
 
     kept = prune_matrix_checkpoints(
@@ -50,13 +50,13 @@ def test_v4_milestone_checkpoints_survive_pruning_and_hub_retention(tmp_path: Pa
         stage1_steps=V4_STAGE1_STEPS,
         total_steps=V4_TOTAL_STEPS,
     )
-    assert kept == ["checkpoint-000899", "checkpoint-003000", "checkpoint-004494"]
+    assert kept == ["checkpoint-000899", "checkpoint-003000", "checkpoint-005992"]
     assert (train_dir / "checkpoint-000899").is_dir()
     assert not (train_dir / "checkpoint-001000").exists()
     assert not (train_dir / "checkpoint-002000").exists()
-    assert (train_dir / "checkpoint-004494").is_dir()
+    assert (train_dir / "checkpoint-005992").is_dir()
 
-    # Also verify synchronize_matrix retains 000899 & 004494 when given v4 horizons
+    # Also verify synchronize_matrix retains 000899 & 005992 when given v4 horizons
     import huggingface_hub
 
     import bifocalgemma.training.checkpoint as ckpt_mod
@@ -103,7 +103,7 @@ def test_v4_milestone_checkpoints_survive_pruning_and_hub_retention(tmp_path: Pa
     assert res["retained_checkpoints"] == [
         "checkpoint-000899",
         "checkpoint-003000",
-        "checkpoint-004494",
+        "checkpoint-005992",
     ]
 
 

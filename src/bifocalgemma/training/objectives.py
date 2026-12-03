@@ -359,6 +359,9 @@ DEFAULT_DIFF_DEL_TOKEN_IDS: tuple[int, ...] = (236772, 753)
 DEFAULT_DIFF_HDR_TOKEN_IDS: tuple[int, ...] = (16417, 7243, 24523, 10379, 15338, 2617, 13705)
 # Strict unified-diff hunk/file headers only: "---", "+++", "@@", " @@"
 DEFAULT_DIFF_HUNK_HDR_TOKEN_IDS: tuple[int, ...] = (7243, 24523, 10379, 15338)
+DEFAULT_DIFF_HUNK_OPEN_TOKEN_IDS: tuple[int, ...] = (10379,)
+DEFAULT_DIFF_HUNK_CLOSE_TOKEN_IDS: tuple[int, ...] = (15338, 10379)
+DEFAULT_DIFF_NEWLINE_TOKEN_IDS: tuple[int, ...] = (107,)
 
 VALID_LOSS_REDUCTIONS: tuple[str, ...] = ("per_example_mean", "length_capped", "token_mean")
 
@@ -371,6 +374,9 @@ def resolve_diff_token_ids(tokenizer: Any = None) -> dict[str, tuple[int, ...]]:
             "del_token_ids": DEFAULT_DIFF_DEL_TOKEN_IDS,
             "hdr_token_ids": DEFAULT_DIFF_HDR_TOKEN_IDS,
             "hunk_hdr_token_ids": DEFAULT_DIFF_HUNK_HDR_TOKEN_IDS,
+            "hunk_open_token_ids": DEFAULT_DIFF_HUNK_OPEN_TOKEN_IDS,
+            "hunk_close_token_ids": DEFAULT_DIFF_HUNK_CLOSE_TOKEN_IDS,
+            "newline_token_ids": DEFAULT_DIFF_NEWLINE_TOKEN_IDS,
         }
 
     def _enc(s: str) -> int | None:
@@ -386,12 +392,18 @@ def resolve_diff_token_ids(tokenizer: Any = None) -> dict[str, tuple[int, ...]]:
     hdr_ids = tuple(x for x in (_enc(c) for c in hdr_candidates) if x is not None)
     hunk_hdr_candidates = ["---", "+++", "@@", " @@"]
     hunk_hdr_ids = tuple(x for x in (_enc(c) for c in hunk_hdr_candidates) if x is not None)
+    hunk_open_ids = tuple(x for x in (_enc(c) for c in ["@@", "\n@@"]) if x is not None)
+    hunk_close_ids = tuple(x for x in (_enc(c) for c in [" @@", "@@"]) if x is not None)
+    newline_ids = tuple(x for x in (_enc(c) for c in ["\n", "\n\n"]) if x is not None)
 
     return {
         "add_token_ids": add_ids or DEFAULT_DIFF_ADD_TOKEN_IDS,
         "del_token_ids": del_ids or DEFAULT_DIFF_DEL_TOKEN_IDS,
         "hdr_token_ids": hdr_ids or DEFAULT_DIFF_HDR_TOKEN_IDS,
         "hunk_hdr_token_ids": hunk_hdr_ids or DEFAULT_DIFF_HUNK_HDR_TOKEN_IDS,
+        "hunk_open_token_ids": hunk_open_ids or DEFAULT_DIFF_HUNK_OPEN_TOKEN_IDS,
+        "hunk_close_token_ids": hunk_close_ids or DEFAULT_DIFF_HUNK_CLOSE_TOKEN_IDS,
+        "newline_token_ids": newline_ids or DEFAULT_DIFF_NEWLINE_TOKEN_IDS,
     }
 
 
@@ -438,6 +450,52 @@ def is_unified_diff_target_tokens(
     )
 
 
+def _find_hunk_header_spans(
+    row_labels: torch.Tensor,
+    row_valid: torch.Tensor,
+    *,
+    hunk_open_ids: tuple[int, ...],
+    hunk_close_ids: tuple[int, ...],
+    newline_ids: tuple[int, ...],
+    max_span: int = 24,
+) -> torch.Tensor:
+    """Return boolean mask covering matched `@@ ... @@` hunk-header spans on a single row."""
+    mask = torch.zeros_like(row_valid, dtype=torch.bool)
+    if not hunk_open_ids or not hunk_close_ids:
+        return mask
+    open_set = set(hunk_open_ids)
+    close_set = set(hunk_close_ids)
+    nl_set = set(newline_ids)
+    ids = row_labels.tolist()
+    valid_list = row_valid.tolist()
+    seq_len = len(ids)
+    idx = 0
+    while idx < seq_len:
+        if not valid_list[idx] or ids[idx] not in open_set:
+            idx += 1
+            continue
+        at_line_start = (
+            idx == 0 or not valid_list[idx - 1] or (bool(nl_set) and ids[idx - 1] in nl_set)
+        )
+        if not at_line_start:
+            idx += 1
+            continue
+        limit = min(seq_len, idx + max_span + 1)
+        matched_end = -1
+        for j in range(idx + 1, limit):
+            if not valid_list[j] or (bool(nl_set) and ids[j] in nl_set):
+                break
+            if ids[j] in close_set:
+                matched_end = j
+                break
+        if matched_end > idx:
+            mask[idx : matched_end + 1] = True
+            idx = matched_end + 1
+        else:
+            idx += 1
+    return mask
+
+
 def compute_diff_token_weights(
     labels: torch.Tensor,
     *,
@@ -445,24 +503,46 @@ def compute_diff_token_weights(
     del_weight: float = 1.2,
     hdr_weight: float = 1.1,
     ctx_weight: float = 0.8,
+    hunk_span_weight: float = 2.0,
     add_token_ids: tuple[int, ...] = DEFAULT_DIFF_ADD_TOKEN_IDS,
     del_token_ids: tuple[int, ...] = DEFAULT_DIFF_DEL_TOKEN_IDS,
     hdr_token_ids: tuple[int, ...] = DEFAULT_DIFF_HDR_TOKEN_IDS,
     hunk_hdr_token_ids: tuple[int, ...] | None = None,
+    hunk_open_token_ids: tuple[int, ...] | None = None,
+    hunk_close_token_ids: tuple[int, ...] | None = None,
+    newline_token_ids: tuple[int, ...] | None = None,
     task_types: Sequence[str | None] | None = None,
     is_unified_diff: Sequence[bool | None] | None = None,
     require_unified_diff: bool = True,
 ) -> torch.Tensor:
     """Compute per-row normalized differential token weights (mean=1.0 over valid labels).
 
-    Diff weighting (`1.4x/1.2x/1.1x/0.8x`) is gated strictly to `task_type == "repair"`
-    with unified-diff targets; all other tasks (`completion`, `localization`, `qa`, `mcq`,
-    `math`, full-function `repair`) receive exact uniform `1.0` weights over valid labels.
+    Diff weighting (`2.0x` matched `@@ ... @@` hunk spans / `1.4x` add / `1.2x` del / `1.1x` hdr /
+    `0.8x` ctx) is gated strictly to `task_type == "repair"` with unified-diff targets; all other
+    tasks (`completion`, `localization`, `qa`, `mcq`, `math`, full-function `repair`) receive exact
+    uniform `1.0` weights over valid labels.
     """
     valid = labels != -100
     weights = torch.zeros_like(labels, dtype=torch.float32)
     if not bool(valid.any()):
         return weights
+
+    use_default_hunk_tokens = tuple(hdr_token_ids) == DEFAULT_DIFF_HDR_TOKEN_IDS
+    eff_open_ids = (
+        hunk_open_token_ids
+        if hunk_open_token_ids is not None
+        else (DEFAULT_DIFF_HUNK_OPEN_TOKEN_IDS if use_default_hunk_tokens else ())
+    )
+    eff_close_ids = (
+        hunk_close_token_ids
+        if hunk_close_token_ids is not None
+        else (DEFAULT_DIFF_HUNK_CLOSE_TOKEN_IDS if use_default_hunk_tokens else ())
+    )
+    eff_nl_ids = (
+        newline_token_ids
+        if newline_token_ids is not None
+        else (DEFAULT_DIFF_NEWLINE_TOKEN_IDS if use_default_hunk_tokens else ())
+    )
 
     def _compute_row_weights(
         row_labels: torch.Tensor,
@@ -510,6 +590,16 @@ def compute_diff_token_weights(
                 torch.tensor(add_token_ids, device=row_labels.device, dtype=row_labels.dtype),
             )
             out[add_mask] = float(add_weight)
+        if hunk_span_weight > 0.0 and eff_open_ids and eff_close_ids:
+            hunk_span_mask = _find_hunk_header_spans(
+                row_labels,
+                row_valid,
+                hunk_open_ids=eff_open_ids,
+                hunk_close_ids=eff_close_ids,
+                newline_ids=eff_nl_ids,
+            )
+            if bool(hunk_span_mask.any()):
+                out[hunk_span_mask] = float(hunk_span_weight)
         row_mean = out[row_valid].mean().clamp_min(1e-6)
         out[row_valid] = out[row_valid] / row_mean
         return out
@@ -753,6 +843,9 @@ def compute_step_loss(
             del_token_ids=diff_ids.get("del_token_ids", DEFAULT_DIFF_DEL_TOKEN_IDS),
             hdr_token_ids=diff_ids.get("hdr_token_ids", DEFAULT_DIFF_HDR_TOKEN_IDS),
             hunk_hdr_token_ids=diff_ids.get("hunk_hdr_token_ids"),
+            hunk_open_token_ids=diff_ids.get("hunk_open_token_ids"),
+            hunk_close_token_ids=diff_ids.get("hunk_close_token_ids"),
+            newline_token_ids=diff_ids.get("newline_token_ids"),
             task_types=effective_task_types,
             is_unified_diff=effective_is_diff,
             require_unified_diff=True,

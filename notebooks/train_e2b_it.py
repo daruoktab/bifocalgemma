@@ -33,9 +33,9 @@ def _():
         # BifocalGemma · Baseline E2B-IT (Decoder-Only)
 
         Pelatihan dan evaluasi terpadu Molab (V4): Baseline Decoder-Only Causal LM (Full Decoder SFT).
-        - **Model:** `e2b-it` (Baseline Decoder-Only (2B): Decoder `1536`) · **HF:** [daruokta/bifocalgemma-e2b-it](https://huggingface.co/daruokta/bifocalgemma-e2b-it) (`latest/`)
+        - **Model:** `e2b-it` (Baseline Decoder-Only (2B): Decoder `1536`) · **HF:** [daruokta/bifocalgemma-e2b-it](https://huggingface.co/daruokta/bifocalgemma-e2b-it) (`v4-ep2/`)
         - **Backbone:** Decoder `google/gemma-4-E2B-it` (rev `3e22461f65e89153144f8adb70e3b8c2cc9845a7`)
-        - **Kurikulum V4:** Full Decoder SFT = 4,494 steps terbuka penuh (1.5 epoch, Eff=16, Dynamic Length-Grouped Micro-Batch, 47,932 contoh)
+        - **Kurikulum V4:** Full Decoder SFT = 5,992 steps terbuka penuh (2.0 epoch, Eff=16, Dynamic Length-Grouped Micro-Batch, 47,932 contoh)
         - **Benchmarks (10 V4):** 8 Full (longcodeqa, reponiah 4k-32k, humanevalfix full & diff, sweqa oracle/noisy, gsm8k 0/8-shot) + 2 Sampled-500 (crosscodelong chunk/func)
         """
     )
@@ -127,9 +127,9 @@ def _(mo):
 
     runtime_manifest = {
         "repo_id": "daruokta/bifocalgemma-2026-11-02",
-        "filename": "runtime/runtime-ecf8b06470f36785.zip",
-        "revision": "b0238e0de701d69fe7e456e6f867715435a9e0c8",
-        "sha256": "ecf8b06470f36785fd358dceeaebd2b25fb4f28ec698746134624e13a8da3de0",
+        "filename": "runtime/runtime-a0e8e3e7ce422848.zip",
+        "revision": "LOCAL-PREVIEW",
+        "sha256": "a0e8e3e7ce42284897120701eef8cda9182bde92d49966faea208250ca90ad35",
     }
     runtime_root = load_runtime(
         runtime_manifest["repo_id"],
@@ -149,7 +149,7 @@ def _(dependency_runtime, mo, runtime_root):
     assert dependency_runtime["status"] == "READY"
     MODEL_KEY = "e2b-it"
     HF_REPO_ID = "daruokta/bifocalgemma-e2b-it"
-    HF_SUBFOLDER = "latest"
+    HF_SUBFOLDER = "v4-ep2"
     token_form = mo.ui.dictionary(
         {
             "token": mo.ui.text(
@@ -194,7 +194,7 @@ def _(HF_REPO_ID, MODEL_KEY, live_monitor, mo, token_form):
         not token,
         mo.md(
             "Isi HF token di atas dan tekan **Jalankan**, atau sediakan `HF_TOKEN` lalu Run.\n"
-            "Training V4: 4,494 steps (1.5 epoch, Eff=16) dan dilanjutkan 10 benchmark."
+            "Training V4: 5,992 steps (2.0 epoch, Eff=16) dan dilanjutkan 10 benchmark."
         ),
     )
     ms = __import__("importlib").import_module("tools.molab_matrix_support")

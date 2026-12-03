@@ -32,8 +32,13 @@ def test_v4_config_constants_and_external_registry():
     assert config.V4_EFFECTIVE_BATCH == 16
     assert config.V4_ACCUMULATION == 8
     assert config.V4_BATCH_SIZE * config.V4_ACCUMULATION == config.V4_EFFECTIVE_BATCH
-    assert config.V4_STAGE1_FRACTION == pytest.approx(0.20)
-    assert config.V4_NUM_EPOCHS == pytest.approx(1.5)
+    assert config.V4_STAGE1_FRACTION == pytest.approx(0.15)
+    assert config.V4_NUM_EPOCHS == pytest.approx(2.0)
+    assert config.V4_TOTAL_STEPS == 5992
+    assert config.V4_STAGE1_STEPS == 899
+    assert config.V4_STAGE2_STEPS == 5093
+    assert config.LOSS_REDUCTION == "length_capped"
+    assert config.LOSS_LENGTH_CAP == 256
     assert config.V4_COLLECTION == "mixed_context_enc32k_dec8k_v4"
     assert config.V4_HEAVY_BENCHMARK_SAMPLE_LIMIT == 500
 
