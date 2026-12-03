@@ -33,7 +33,7 @@ def _():
         # BifocalGemma · Baseline E4B-IT (Decoder-Only)
 
         Pelatihan dan evaluasi terpadu Molab (V4): Baseline Decoder-Only Causal LM (Full Decoder SFT).
-        - **Model:** `e4b-it` (Baseline Decoder-Only (4B): Decoder `2560`) · **HF:** [daruokta/bifocalgemma-e4b-it](https://huggingface.co/daruokta/bifocalgemma-e4b-it) (`v4-ep2/`)
+        - **Model:** `e4b-it` (Baseline Decoder-Only (4B): Decoder `2560`) · **HF:** [daruokta/bifocalgemma-e4b-it](https://huggingface.co/daruokta/bifocalgemma-e4b-it) (`latest/`)
         - **Backbone:** Decoder `google/gemma-4-E4B-it` (rev `ee0ef6023621cff504d758262d4e04895a5af4a2`)
         - **Kurikulum V4:** Full Decoder SFT = 5,992 steps terbuka penuh (2.0 epoch, Eff=16, Dynamic Length-Grouped Micro-Batch, 47,932 contoh)
         - **Benchmarks (10 V4):** 8 Full (longcodeqa, reponiah 4k-32k, humanevalfix full & diff, sweqa oracle/noisy, gsm8k 0/8-shot) + 2 Sampled-500 (crosscodelong chunk/func)
@@ -127,9 +127,9 @@ def _(mo):
 
     runtime_manifest = {
         "repo_id": "daruokta/bifocalgemma-2026-11-02",
-        "filename": "runtime/runtime-f12743ffa503bee4.zip",
+        "filename": "runtime/runtime-d66d193d7cb04469.zip",
         "revision": "LOCAL-PREVIEW",
-        "sha256": "f12743ffa503bee405157a5e20560e4a06e7f6ce0de34692a355937f438fe41e",
+        "sha256": "d66d193d7cb044696cf318a3b4af13952815ee361bf4dbb0759e28a93ed6bfc0",
     }
     runtime_root = load_runtime(
         runtime_manifest["repo_id"],
@@ -149,7 +149,7 @@ def _(dependency_runtime, mo, runtime_root):
     assert dependency_runtime["status"] == "READY"
     MODEL_KEY = "e4b-it"
     HF_REPO_ID = "daruokta/bifocalgemma-e4b-it"
-    HF_SUBFOLDER = "v4-ep2"
+    HF_SUBFOLDER = "latest"
     token_form = mo.ui.dictionary(
         {
             "token": mo.ui.text(

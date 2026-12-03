@@ -1,16 +1,16 @@
 {
   "version": "clean_sliding_bifocal_v4_ep2",
-  "reason": "2.0-epoch training identity (5,992 steps, 15% Stage-1 = 899 steps), @@ hunk-span diff weighting, length_capped=256 loss, anti-overfitting LoRA/bridge regularization, tightened anti-shortcut + encoder retrieval aug, and sliding-v4-ep2 / v4-ep2 subfolder isolation.",
+  "reason": "New 2.0-epoch v4-ep2 training identity (5,992 steps, 15% Stage-1 = 899 steps), @@ hunk-span diff weighting, length_capped=256 loss, anti-overfitting LoRA/bridge regularization, tightened anti-shortcut + encoder retrieval aug, and active subfolder reset to latest across all 10 matrix models.",
   "baseline_runtime_sha256": "bc625b19d22d4d8e57eb40e2e019205b8533cb88ffd9f01c759fc65b54f93df7",
-  "baseline_training_semantics_sha256": "38db62ee6f8aea1369aa2cc02d1c2661f008fd547d1451d25545ecb1c76c404f",
-  "approved_source_semantics_sha256": "38db62ee6f8aea1369aa2cc02d1c2661f008fd547d1451d25545ecb1c76c404f",
-  "source_semantics_sha256": "38db62ee6f8aea1369aa2cc02d1c2661f008fd547d1451d25545ecb1c76c404f",
+  "baseline_training_semantics_sha256": "bb2bd02692ed4572b75898f44f1b97d9e4ef26a231e9455844799c2941495cec",
+  "approved_source_semantics_sha256": "bb2bd02692ed4572b75898f44f1b97d9e4ef26a231e9455844799c2941495cec",
+  "source_semantics_sha256": "bb2bd02692ed4572b75898f44f1b97d9e4ef26a231e9455844799c2941495cec",
   "reviewed_changed_files": {
     "__main__.py": {
       "after": "329ed62ac2b62817872f2606bdd1e89fbd68f99a73a2313426327812f181e248"
     },
     "config.py": {
-      "after": "a468a7d5e97a5559c2f322f5a67cd1fb2dc4c54c6fc968e9b0de7a2dcbce3666"
+      "after": "d98f0213b438af1747ef16b7a4e0e36c8270ccb61292d62ffb4c6c10a3ea66fa"
     },
     "configuration_bifocalgemma.py": {
       "after": "ee33596aa7096f07a2524f6c82e7ad001698f3ea4306cd73d5b8bd8dffafa894"

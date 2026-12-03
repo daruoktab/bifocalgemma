@@ -302,9 +302,9 @@ def test_paired_false_baseline_and_v4_namespace_invariance():
     assert "### File: a.py" in prompt
     assert "def foo():" in prompt
 
-    assert MATRIX_MODELS["e2b-it"]["subfolder"] == "v4-ep2"
-    assert MATRIX_MODELS["e4b-it"]["subfolder"] == "v4-ep2"
-    assert MATRIX_MODELS["2it-2it"]["subfolder"] == "sliding-v4-ep2"
+    assert MATRIX_MODELS["e2b-it"]["subfolder"] == "latest"
+    assert MATRIX_MODELS["e4b-it"]["subfolder"] == "latest"
+    assert MATRIX_MODELS["2it-2it"]["subfolder"] == "latest"
     assert (
         _resolve_profile_settings("v4", family="decoder_only")["run_namespace"]
         == "versionless-repair-v4-ep2"

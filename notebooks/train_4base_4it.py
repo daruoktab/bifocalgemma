@@ -33,7 +33,7 @@ def _():
         # BifocalGemma · 4Base → 4IT (Symmetric)
 
         Pelatihan dan evaluasi terpadu Molab (V4): SwiGLUDualGateBridge + Decoupled Full-Rank Cross-Attention.
-        - **Model:** `4base-4it` (Symmetric (4B -> 4B): 2560 -> 2560) · **HF:** [daruokta/bifocalgemma-4base-4it](https://huggingface.co/daruokta/bifocalgemma-4base-4it) (`sliding-v4-ep2/`)
+        - **Model:** `4base-4it` (Symmetric (4B -> 4B): 2560 -> 2560) · **HF:** [daruokta/bifocalgemma-4base-4it](https://huggingface.co/daruokta/bifocalgemma-4base-4it) (`latest/`)
         - **Backbones:** Encoder `google/gemma-4-E4B` (rev `411aa17b749aa952df1359d2dcea73917a544d9a`) | Decoder `google/gemma-4-E4B-it` (rev `ee0ef6023621cff504d758262d4e04895a5af4a2`)
         - **Kurikulum V4:** Stage 1 Warmup (15%, 899 steps) + Stage 2 Joint SFT (85%, 5,093 steps) = 5,992 steps (2.0 epoch, Eff=16, Dynamic Length-Grouped Micro-Batch)
         - **Benchmarks (10 V4):** 8 Full (longcodeqa, reponiah 4k-32k, humanevalfix full & diff, sweqa oracle/noisy, gsm8k 0/8-shot) + 2 Sampled-500 (crosscodelong chunk/func)
@@ -127,9 +127,9 @@ def _(mo):
 
     runtime_manifest = {
         "repo_id": "daruokta/bifocalgemma-2026-11-02",
-        "filename": "runtime/runtime-f12743ffa503bee4.zip",
+        "filename": "runtime/runtime-d66d193d7cb04469.zip",
         "revision": "LOCAL-PREVIEW",
-        "sha256": "f12743ffa503bee405157a5e20560e4a06e7f6ce0de34692a355937f438fe41e",
+        "sha256": "d66d193d7cb044696cf318a3b4af13952815ee361bf4dbb0759e28a93ed6bfc0",
     }
     runtime_root = load_runtime(
         runtime_manifest["repo_id"],
@@ -151,7 +151,7 @@ def _(dependency_runtime, mo, runtime_root):
     assert dependency_runtime["status"] == "READY"
     MODEL_KEY = "4base-4it"
     HF_REPO_ID = "daruokta/bifocalgemma-4base-4it"
-    HF_SUBFOLDER = "sliding-v4-ep2"
+    HF_SUBFOLDER = "latest"
     token_form = mo.ui.dictionary(
         {
             "token": mo.ui.text(
