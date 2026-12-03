@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 import torch
 
+import bifocalgemma.config as config
 from bifocalgemma.training.fast_pipeline import (
     FastTrainingConfig,
     FastTrainingPipeline,
@@ -86,7 +87,9 @@ def test_stage1_and_stage2_lora_configuration():
         if name.startswith("encoder_projection."):
             assert param.requires_grad is True, f"{name} must be trainable in Stage 1"
         elif is_cross_bridge_parameter(name):
-            expected_grad = not name.endswith(".cross_scale")
+            expected_grad = (not name.endswith(".cross_scale")) or bool(
+                config.LEARNABLE_CROSS_SCALE
+            )
             assert param.requires_grad is expected_grad, (
                 f"{name} cross-attn requires_grad mismatch in Stage 1"
             )
@@ -121,7 +124,9 @@ def test_stage1_and_stage2_lora_configuration():
         elif name.startswith("encoder_projection."):
             assert param.requires_grad is True, f"{name} must remain trainable in Stage 2"
         elif is_cross_bridge_parameter(name):
-            expected_grad = not name.endswith(".cross_scale")
+            expected_grad = (not name.endswith(".cross_scale")) or bool(
+                config.LEARNABLE_CROSS_SCALE
+            )
             assert param.requires_grad is expected_grad, (
                 f"{name} cross-attn requires_grad mismatch in Stage 2"
             )
