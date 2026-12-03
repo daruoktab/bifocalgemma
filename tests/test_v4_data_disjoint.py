@@ -971,7 +971,6 @@ def test_mixed_pool_v4_admits_foundation_before_patch_and_quarantines_context_po
 
 
 def test_curated_sft_preserves_shared_schedule_baseline_parity_and_dev_split(tmp_path):
-    from bifocalgemma.data.offline_sft import load_curated_pool
     from bifocalgemma.training import curated_sft as cs_mod
     from bifocalgemma.training.schedule import build_shared_schedule
 
