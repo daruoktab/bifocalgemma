@@ -75,6 +75,15 @@ def validate_training_policy(policy, model=None):
         or policy["alpha"] <= 0
     ):
         raise ValueError("LoRA alpha must be finite and positive.")
+    if "lora_dropout" in policy:
+        lora_dropout = policy["lora_dropout"]
+        if (
+            not isinstance(lora_dropout, (int, float))
+            or isinstance(lora_dropout, bool)
+            or not math.isfinite(lora_dropout)
+            or not 0.0 <= lora_dropout < 1.0
+        ):
+            raise ValueError("Invalid lora_dropout.")
     if v4:
         expected = (
             {"decoder_lora"}
@@ -175,7 +184,10 @@ def validate_training_policy(policy, model=None):
 
 def configure_policy_model(model, policy):
     validate_training_policy(policy, model)
-    scope = configure_probe_training(model, policy="lora", rank=policy["rank"])
+    lora_dropout = float(policy.get("lora_dropout", 0.0))
+    scope = configure_probe_training(
+        model, policy="lora", rank=policy["rank"], dropout=lora_dropout
+    )
     if policy["version"] in {"unified_v2", "unified_v4"} and model.encoder_projection is not None:
         model.encoder_projection.float().requires_grad_(True)
     if policy.get("alignment_fp32") and isinstance(model.encoder_projection, nn.Linear):
@@ -184,6 +196,7 @@ def configure_policy_model(model, policy):
     for module in model.modules():
         if isinstance(module, ProbeLoRALinear):
             module.scaling = policy["alpha"] / policy["rank"]
+            module.dropout = lora_dropout
     scope["trainable_bytes"] = sum(
         p.numel() * p.element_size() for p in model.parameters() if p.requires_grad
     )

@@ -586,8 +586,10 @@ def test_swiglu_bridge_loads_legacy_v3_checkpoint_folding_post_norm_weight():
 # ---------------------------------------------------------------------------
 
 
-def test_cross_scale_frozen_by_default_and_configurable():
+def test_cross_scale_frozen_by_default_and_configurable(monkeypatch: pytest.MonkeyPatch):
     spec = make_experiment_spec("2base-2it")
+    # 1. Explicit LEARNABLE_CROSS_SCALE=False freezes cross_scale
+    monkeypatch.setattr(config_mod, "LEARNABLE_CROSS_SCALE", False)
     model = NativeTinyModel(spec, tiny=True)
     info = configure_full_rank_cross_attention(model)
     assert info["learnable_cross_scale"] is False
@@ -616,10 +618,18 @@ def test_cross_scale_frozen_by_default_and_configurable():
         assert attn.cross_gate.grad is not None and attn.cross_gate.grad.abs().sum().item() > 0.0
         assert attn.cross_gate_proj.grad is not None
 
-    # Explicit opt-in unfreezes cross_scale
+    # 2. Explicit opt-in kwarg AND config.LEARNABLE_CROSS_SCALE=True unfreeze cross_scale
     info_opt_in = configure_full_rank_cross_attention(model, learnable_cross_scale=True)
     assert info_opt_in["learnable_cross_scale"] is True
     assert all(p.requires_grad for n, p in model.named_parameters() if n.endswith(".cross_scale"))
+
+    monkeypatch.setattr(config_mod, "LEARNABLE_CROSS_SCALE", True)
+    model_cfg_true = NativeTinyModel(spec, tiny=True)
+    info_cfg_true = configure_full_rank_cross_attention(model_cfg_true)
+    assert info_cfg_true["learnable_cross_scale"] is True
+    assert all(
+        p.requires_grad for n, p in model_cfg_true.named_parameters() if n.endswith(".cross_scale")
+    )
 
 
 def test_gate_init_tanh_resolution_dynamic_and_v4_fallback(monkeypatch: pytest.MonkeyPatch):

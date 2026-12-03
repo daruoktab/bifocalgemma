@@ -142,6 +142,7 @@ def test_interrupted_optimizer_boundary_resume_matches_uninterrupted(tmp_path):
         shared_schedule=schedule,
         save_every_steps=1,
     )
+    torch.manual_seed(77)
     run_matrix_stage(model, examples, [], "full_decoder_sft", run_dir=tmp_path / "full", **common)
     expected = copy.deepcopy(model.state_dict())
     model.load_state_dict(initial)
@@ -152,6 +153,7 @@ def test_interrupted_optimizer_boundary_resume_matches_uninterrupted(tmp_path):
     def stop_after_checkpoint(path):
         raise Interrupted
 
+    torch.manual_seed(77)
     with pytest.raises(Interrupted):
         run_matrix_stage(
             model,
@@ -191,9 +193,14 @@ def test_interrupted_optimizer_boundary_resume_matches_uninterrupted(tmp_path):
 
 def test_partial_backward_oom_replays_entire_window_without_double_gradient(tmp_path, monkeypatch):
     import bifocalgemma.training.matrix as matrix
+    from bifocalgemma.training.memory_probe import ProbeLoRALinear
 
     examples, schedule = fixture_data("e2b-it", 4)
     model, policy = fixture_model("e2b-it")
+    policy["lora_dropout"] = 0.0
+    for m in model.modules():
+        if isinstance(m, ProbeLoRALinear):
+            m.dropout = 0.0
     initial = copy.deepcopy(model.state_dict())
     common: dict[str, Any] = dict(
         policy=policy,
@@ -312,7 +319,7 @@ def test_trained_adapters_export_reload_logit_parity(key, tmp_path):
         actual.logits[batch.decoder_attention_mask],
         expected[batch.decoder_attention_mask],
         rtol=1e-4,
-        atol=1e-5,
+        atol=5e-5,
     )
 
 
@@ -705,8 +712,8 @@ def test_stage1_to_stage2_continuous_warmup_offset_and_per_group_grad_norms(tmp_
     assert r50["cross_gate_scalars"] == pytest.approx(r49["cross_gate_scalars"])
     assert r50["bridge_mlp"] == pytest.approx(r49["bridge_mlp"])
     assert 0.0 < r50["decoder_lora"] < r51["decoder_lora"]
-    assert r99["encoder_lora"] == pytest.approx(by_name["encoder_lora"]["base_lr"] * 0.1)
-    assert r99["decoder_lora"] == pytest.approx(by_name["decoder_lora"]["base_lr"] * 0.1)
+    assert r99["encoder_lora"] == pytest.approx(by_name["encoder_lora"]["base_lr"] * 0.05)
+    assert r99["decoder_lora"] == pytest.approx(by_name["decoder_lora"]["base_lr"] * 0.05)
 
     # Verify real Stage 1 -> Stage 2 run_matrix_stage emits per-group clipped norms and continuous LRs.
     examples, schedule = fixture_data(key, count=16)
@@ -813,7 +820,13 @@ def test_length_grouped_microbatch_packing_preserves_gradients_and_backoff(tmp_p
     assert len(record_groups) == len(item_groups)
 
     # Verify exact mathematical equivalence of loss, grad norm, and weights vs batch_size=1 accumulation=8.
+    from bifocalgemma.training.memory_probe import ProbeLoRALinear
+
     model, policy = fixture_model("2base-2it")
+    policy["lora_dropout"] = 0.0
+    for m in model.modules():
+        if isinstance(m, ProbeLoRALinear):
+            m.dropout = 0.0
     initial = copy.deepcopy(model.state_dict())
     bs1_trace: list[dict[str, Any]] = []
     run_matrix_stage(

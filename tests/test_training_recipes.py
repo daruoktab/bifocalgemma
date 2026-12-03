@@ -171,3 +171,66 @@ def test_fp32_alignment_on_bf16_backbone():
     result.float().sum().backward()
     assert model.encoder_projection.weight.grad is not None
     assert model.encoder_projection.weight.grad.dtype == torch.float32
+
+
+def test_probe_lora_dropout_and_v4_ep2_anti_overfitting_recipe():
+    from bifocalgemma.training.memory_probe import ProbeLoRALinear
+    from bifocalgemma.training.policy import validate_training_policy
+    from bifocalgemma.training.recipes import unified_recipe
+
+    # 1. ProbeLoRALinear dropout applies ONLY to the LoRA branch when training, dropout > 0, scaling != 0
+    torch.manual_seed(23)
+    base = torch.nn.Linear(16, 16, bias=False)
+    lora = ProbeLoRALinear(base, rank=4, dropout=0.5)
+    with torch.no_grad():
+        lora.lora_B.normal_(std=0.1)
+    x = torch.randn(4, 8, 16)
+
+    lora.eval()
+    eval_a = lora(x)
+    eval_b = lora(x)
+    torch.testing.assert_close(eval_a, eval_b, rtol=0, atol=0)
+
+    lora.train()
+    train_a = lora(x)
+    train_b = lora(x)
+    assert not torch.allclose(train_a, train_b)
+
+    # When scaling == 0.0 (frozen decoder in Stage 1), dropout is bypassed and output equals base(x)
+    lora.scaling = 0.0
+    torch.testing.assert_close(lora(x), base(x), rtol=0, atol=0)
+
+    with pytest.raises(ValueError, match="dropout"):
+        ProbeLoRALinear(base, rank=4, dropout=1.0)
+    with pytest.raises(ValueError, match="dropout"):
+        ProbeLoRALinear(base, rank=4, dropout=-0.1)
+
+    # 2. Policy validation and propagation to ProbeLoRALinear modules
+    sym = unified_recipe("symmetric")
+    dec = unified_recipe("decoder_only")
+    assert sym["lora_dropout"] == pytest.approx(0.05)
+    assert dec["lora_dropout"] == pytest.approx(0.05)
+    assert sym["groups"]["decoder_lora"] == dec["groups"]["decoder_lora"]
+    assert dec["groups"]["decoder_lora"]["lr"] == pytest.approx(3e-5)
+    assert dec["groups"]["decoder_lora"]["weight_decay"] == pytest.approx(0.01)
+    assert dec["groups"]["decoder_lora"]["min_lr_ratio"] == pytest.approx(0.05)
+    assert sym["groups"]["cross_gate_scalars"]["lr"] == pytest.approx(1e-3)
+    assert sym["groups"]["cross_gate_scalars"]["clip_norm"] == pytest.approx(1.0)
+    assert sym["groups"]["cross_gate_scalars"]["wsd_decay_fraction"] == pytest.approx(0.30)
+    assert sym["groups"]["bridge_mlp"]["weight_decay"] == pytest.approx(1e-2)
+    assert sym["groups"]["encoder_lora"]["lr"] == pytest.approx(6e-5)
+    assert sym["groups"]["encoder_lora"]["weight_decay"] == pytest.approx(0.01)
+
+    model = build_native_tiny_model(get_experiment("Gemma-4-E2B-IT"))
+    # Set architecture_version to v2 so unified_v4 policy validates cleanly
+    from dataclasses import replace
+
+    model.spec = replace(model.spec, architecture_version="normalized_merged_v2")
+    configure_policy_model(model, dec)
+    probe_modules = [m for m in model.modules() if isinstance(m, ProbeLoRALinear)]
+    assert probe_modules and all(m.dropout == pytest.approx(0.05) for m in probe_modules)
+
+    bad_policy = copy.deepcopy(dec)
+    bad_policy["lora_dropout"] = 1.0
+    with pytest.raises(ValueError, match="lora_dropout"):
+        validate_training_policy(bad_policy)

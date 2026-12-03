@@ -4,6 +4,7 @@ Modes: round_robin or overlap_graphs. The latter retains all models' activation
  graphs before backward, but does not claim concurrent CUDA kernel execution.
 """
 
+import math
 import time
 
 import torch
@@ -12,13 +13,21 @@ import torch.nn.functional as F
 
 
 class ProbeLoRALinear(nn.Module):
-    def __init__(self, base: nn.Linear, rank: int = 16):
+    def __init__(self, base: nn.Linear, rank: int = 16, dropout: float = 0.0):
         super().__init__()
         if rank <= 0:
             raise ValueError("LoRA rank must be positive.")
+        if (
+            not isinstance(dropout, (int, float))
+            or isinstance(dropout, bool)
+            or not math.isfinite(dropout)
+            or not 0.0 <= dropout < 1.0
+        ):
+            raise ValueError("LoRA dropout must be in [0, 1).")
         self.base = base
         self.base.requires_grad_(False)
         self.rank = rank
+        self.dropout = float(dropout)
         self.scaling = 2.0  # alpha = 2 * rank
         self.lora_A = nn.Parameter(
             torch.empty(rank, base.in_features, device=base.weight.device, dtype=torch.float32)
@@ -29,11 +38,16 @@ class ProbeLoRALinear(nn.Module):
         nn.init.normal_(self.lora_A, std=0.02)
 
     def forward(self, values):  # nn.Module.forward is annotated Callable.
-        delta = F.linear(F.linear(values.float(), self.lora_A), self.lora_B)
+        x = values.float()
+        if self.training and self.dropout > 0.0 and self.scaling != 0.0:
+            x = F.dropout(x, p=self.dropout, training=True)
+        delta = F.linear(F.linear(x, self.lora_A), self.lora_B)
         return self.base(values) + delta.to(values.dtype) * self.scaling
 
 
-def configure_probe_training(model, *, policy: str = "lora", rank: int = 16) -> dict:
+def configure_probe_training(
+    model, *, policy: str = "lora", rank: int = 16, dropout: float = 0.0
+) -> dict:
     if policy not in {"lora", "full"}:
         raise ValueError("Training policy must be lora or full.")
     model.requires_grad_(policy == "full")
@@ -47,7 +61,11 @@ def configure_probe_training(model, *, policy: str = "lora", rank: int = 16) -> 
                 "o_proj",
             }:
                 parent_name, attribute = name.rsplit(".", 1)
-                setattr(model.get_submodule(parent_name), attribute, ProbeLoRALinear(module, rank))
+                setattr(
+                    model.get_submodule(parent_name),
+                    attribute,
+                    ProbeLoRALinear(module, rank, dropout=dropout),
+                )
                 adapted.append(name)
         # Asymmetric alignment is new, so it must remain trainable too.
         projection = getattr(model, "encoder_projection", None)

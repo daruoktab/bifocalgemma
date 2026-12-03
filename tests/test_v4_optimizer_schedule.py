@@ -131,10 +131,10 @@ def _synthetic_cohort(
 
 
 def test_six_group_partitioning_and_argon_116_invariants():
-    model, policy = _tiny_model("4base-2it")
+    model, policy = _tiny_model("4base-2it", learnable_cross_scale=False)
     validate_training_policy(policy, model)
 
-    # Default learnable_cross_scale=False freezes cross_scale; Stage 2 activates all 6 groups.
+    # Explicit learnable_cross_scale=False freezes cross_scale; Stage 2 activates all 6 groups.
     groups, summary = configure_matrix_stage(
         model, policy, freeze_decoder=False, total_steps=100, warmup_offset=6
     )
@@ -143,9 +143,9 @@ def test_six_group_partitioning_and_argon_116_invariants():
     assert summary["learnable_cross_scale"] is False
 
     # cross_gate_scalars: ONLY cross_gate (never cross_scale, never cross_gate_proj)
-    assert by_name["cross_gate_scalars"]["lr"] == pytest.approx(2e-3)
+    assert by_name["cross_gate_scalars"]["lr"] == pytest.approx(1e-3)
     assert by_name["cross_gate_scalars"]["weight_decay"] == 0.0
-    assert by_name["cross_gate_scalars"]["clip_norm"] is None
+    assert by_name["cross_gate_scalars"]["clip_norm"] == pytest.approx(1.0)
     assert all(n.endswith(".cross_gate") for n in by_name["cross_gate_scalars"]["param_names"])
     assert not any("cross_scale" in n for n in by_name["cross_gate_scalars"]["param_names"])
     assert not any("cross_gate_proj" in n for n in by_name["cross_gate_scalars"]["param_names"])
@@ -157,9 +157,9 @@ def test_six_group_partitioning_and_argon_116_invariants():
     assert all(n.endswith(".cross_gate_proj") for n in by_name["cross_gate_proj"]["param_names"])
     assert not any("cross_gate_proj" in n for n in by_name["bridge_mlp"]["param_names"])
 
-    # bridge_mlp: 2D linears in encoder_projection ONLY, wd=1e-4
+    # bridge_mlp: 2D linears in encoder_projection ONLY, wd=1e-2
     assert by_name["bridge_mlp"]["lr"] == pytest.approx(4e-4)
-    assert by_name["bridge_mlp"]["weight_decay"] == pytest.approx(1e-4)
+    assert by_name["bridge_mlp"]["weight_decay"] == pytest.approx(1e-2)
     assert by_name["bridge_mlp"]["clip_norm"] == pytest.approx(1.0)
     assert all(n.startswith("encoder_projection.") for n in by_name["bridge_mlp"]["param_names"])
     assert all(p.ndim >= 2 for p in by_name["bridge_mlp"]["params"])
@@ -172,20 +172,20 @@ def test_six_group_partitioning_and_argon_116_invariants():
     assert any(".cross_k_proj." in n for n in kv_names)
     assert any(".cross_v_proj." in n for n in kv_names)
     assert any("encoder_projection.pre_norm" in n for n in kv_names)
-    assert not any(n.endswith(".cross_scale") for n in kv_names)  # frozen by default
+    assert not any(n.endswith(".cross_scale") for n in kv_names)
 
-    # encoder_lora & decoder_lora
-    assert by_name["encoder_lora"]["lr"] == pytest.approx(8e-5)
-    assert by_name["encoder_lora"]["weight_decay"] == 0.0
+    # encoder_lora & decoder_lora (2.0-epoch anti-overfitting WD & LR)
+    assert by_name["encoder_lora"]["lr"] == pytest.approx(6e-5)
+    assert by_name["encoder_lora"]["weight_decay"] == pytest.approx(0.01)
     assert by_name["encoder_lora"]["clip_norm"] == pytest.approx(1.0)
     assert all(n.startswith("encoder.") for n in by_name["encoder_lora"]["param_names"])
 
-    assert by_name["decoder_lora"]["lr"] == pytest.approx(4e-5)
-    assert by_name["decoder_lora"]["weight_decay"] == 0.0
+    assert by_name["decoder_lora"]["lr"] == pytest.approx(3e-5)
+    assert by_name["decoder_lora"]["weight_decay"] == pytest.approx(0.01)
     assert by_name["decoder_lora"]["clip_norm"] == pytest.approx(1.0)
     assert all(n.startswith("decoder.") for n in by_name["decoder_lora"]["param_names"])
 
-    # When cross_scale IS explicitly learnable, it goes to cross_kv_proj (1.5e-4), NEVER cross_gate_scalars!
+    # When cross_scale IS learnable, it goes to cross_kv_proj (1.5e-4), NEVER cross_gate_scalars!
     model_scale, policy_scale = _tiny_model("4base-2it", learnable_cross_scale=True)
     groups_scale, _ = configure_matrix_stage(
         model_scale, policy_scale, freeze_decoder=False, total_steps=100, warmup_offset=6
@@ -223,7 +223,7 @@ def test_consolidated_optimizer_builder_parity_and_decoder_only_apples_to_apples
     assert ov["cross_kv_proj"]["lr"] == pytest.approx(1.2e-4)
     assert ov["encoder_lora"]["lr"] == pytest.approx(5e-5)
     assert ov["decoder_lora"]["lr"] == pytest.approx(5e-5)
-    assert ov["cross_gate_scalars"]["lr"] == pytest.approx(2e-3)
+    assert ov["cross_gate_scalars"]["lr"] == pytest.approx(1e-3)
     assert ov["cross_gate_proj"]["lr"] == pytest.approx(5e-4)
 
     # 3. 100% apples-to-apples decoder_lora parity between Bifocal and decoder_only baseline SFT
@@ -231,6 +231,8 @@ def test_consolidated_optimizer_builder_parity_and_decoder_only_apples_to_apples
     asym_policy = unified_recipe("asymmetric")
     base_policy = unified_recipe("decoder_only")
     assert sym_policy["optimizer"] == asym_policy["optimizer"] == base_policy["optimizer"]
+    assert sym_policy["lora_dropout"] == asym_policy["lora_dropout"] == base_policy["lora_dropout"]
+    assert base_policy["lora_dropout"] == pytest.approx(0.05)
     assert base_policy["optimizer"]["betas"] == [0.9, 0.95]
     for key in ("lr", "weight_decay", "clip_norm", "warmup_ratio", "scheduler", "min_lr_ratio"):
         assert (
@@ -244,7 +246,8 @@ def test_consolidated_optimizer_builder_parity_and_decoder_only_apples_to_apples
         base_model, base_policy, freeze_decoder=False, total_steps=100
     )
     assert [g["name"] for g in base_groups] == ["decoder_lora"]
-    assert base_groups[0]["lr"] == pytest.approx(4e-5)
+    assert base_groups[0]["lr"] == pytest.approx(3e-5)
+    assert base_groups[0]["weight_decay"] == pytest.approx(0.01)
     assert base_groups[0]["clip_norm"] == pytest.approx(1.0)
 
 
@@ -257,7 +260,7 @@ def test_per_group_grad_clipping_isolates_gate_scalars_and_gate_proj_from_bridge
     by_name = {g["name"]: g for g in opt.param_groups}
 
     # Assign huge gradients to bridge_mlp & cross_kv_proj, small gradients to cross_gate_proj,
-    # and large (norm=5.0) gradients to unclipped cross_gate_scalars.
+    # and large (norm=5.0) gradients to cross_gate_scalars (clipped at 1.0 by default in v4-ep2).
     def _set_group_norm(group: dict[str, Any], target_norm: float) -> None:
         total_elems = sum(p.numel() for p in group["params"])
         val = target_norm / math.sqrt(total_elems)
@@ -282,12 +285,16 @@ def test_per_group_grad_clipping_isolates_gate_scalars_and_gate_proj_from_bridge
     def _actual_norm(group: dict[str, Any]) -> float:
         return math.sqrt(sum(float(p.grad.pow(2).sum().item()) for p in group["params"]))
 
-    # bridge_mlp & cross_kv_proj clipped to 1.0
+    # bridge_mlp, cross_kv_proj, and cross_gate_scalars clipped independently to 1.0
     assert _actual_norm(by_name["bridge_mlp"]) == pytest.approx(1.0, rel=1e-4)
     assert _actual_norm(by_name["cross_kv_proj"]) == pytest.approx(1.0, rel=1e-4)
+    assert _actual_norm(by_name["cross_gate_scalars"]) == pytest.approx(1.0, rel=1e-4)
     # cross_gate_proj UNTOUCHED (not starved by bridge_mlp's 100.0 norm!)
     assert _actual_norm(by_name["cross_gate_proj"]) == pytest.approx(0.25, rel=1e-4)
-    # cross_gate_scalars UNCLIPPED (clip_norm=None -> norm stays 5.0!)
+    # Explicit clip_norm=None still leaves a group unclipped
+    by_name["cross_gate_scalars"]["clip_norm"] = None
+    _set_group_norm(by_name["cross_gate_scalars"], 5.0)
+    clip_optimizer_group_grads(opt, default_clip_norm=1.0)
     assert _actual_norm(by_name["cross_gate_scalars"]) == pytest.approx(5.0, rel=1e-4)
     # LoRA groups untouched (below 1.0)
     assert _actual_norm(by_name["encoder_lora"]) == pytest.approx(0.5, rel=1e-4)
@@ -378,13 +385,13 @@ def test_stage2_alignment_groups_never_inherit_decayed_stage1_lr_wsd_and_cosine(
             # Flat-top at end of Stage 1 AND exact peak at start of Stage 2 (ZERO decay carry-over!)
             assert r_s1_end[name] == pytest.approx(peak)
             assert r_s2_start[name] == pytest.approx(peak)
-            # Final step decays smoothly to min_lr_ratio * peak (0.1 * peak)
-            assert r_final[name] == pytest.approx(peak * 0.1)
+            # Final step decays smoothly to min_lr_ratio * peak (0.05 * peak)
+            assert r_final[name] == pytest.approx(peak * 0.05)
 
-        # Decoder LoRA warms up cleanly from stage1_steps and ends at 0.1 * peak
+        # Decoder LoRA warms up cleanly from stage1_steps and ends at 0.05 * peak
         dec_peak = policy["groups"]["decoder_lora"]["lr"]
         assert 0.0 < r_s2_start["decoder_lora"] < r_s2_next["decoder_lora"]
-        assert r_final["decoder_lora"] == pytest.approx(dec_peak * 0.1)
+        assert r_final["decoder_lora"] == pytest.approx(dec_peak * 0.05)
 
         # B. Explicit cosine schedule override on alignment groups -> clean Stage-2 cosine reset!
         cosine_policy = copy.deepcopy(policy)
@@ -401,8 +408,8 @@ def test_stage2_alignment_groups_never_inherit_decayed_stage1_lr_wsd_and_cosine(
         for name in ALIGNMENT_GROUP_NAMES:
             peak = cosine_policy["groups"][name]["lr"]
             assert r_cos_start[name] == pytest.approx(peak)  # Exact peak, NO Stage-1 decay!
-            assert peak * 0.1 < r_cos_mid[name] < peak
-            assert r_cos_end[name] == pytest.approx(peak * 0.1)
+            assert peak * 0.05 < r_cos_mid[name] < peak
+            assert r_cos_end[name] == pytest.approx(peak * 0.05)
 
 
 def test_zero_freeze_asymmetric_warmup_mode():
@@ -557,7 +564,17 @@ def test_matrix_stage_microbatch_invariance_under_heterogeneous_lengths(tmp_path
         tasks=["repair", "completion", "qa", "math"],
     )
     model_a, policy = _tiny_model("2base-2it")
+    # Microbatch invariance is exact only with deterministic forward pass (lora_dropout=0.0).
+    policy["lora_dropout"] = 0.0
+    from bifocalgemma.training.memory_probe import ProbeLoRALinear
+
+    for m in model_a.modules():
+        if isinstance(m, ProbeLoRALinear):
+            m.dropout = 0.0
     model_b, _ = _tiny_model("2base-2it")
+    for m in model_b.modules():
+        if isinstance(m, ProbeLoRALinear):
+            m.dropout = 0.0
     model_b.load_state_dict(copy.deepcopy(model_a.state_dict()))
 
     trace_a: list[dict[str, Any]] = []
@@ -658,35 +675,42 @@ def test_matrix_stage_multi_epoch_and_zero_freeze_end_to_end(tmp_path):
 
 def test_build_training_groups_supports_unified_v4_all_families_and_legacy():
     """build_training_groups must handle unified_v4's 6 canonical groups alongside legacy policies."""
+    import bifocalgemma.config as config_mod
     from bifocalgemma.training.optimizers import build_policy_optimizer
 
     # 1. Paired symmetric & asymmetric unified_v4 models
+
     for key in ("2base-2it", "4base-2it"):
         model, policy = _tiny_model(key)
         groups = build_training_groups(model, policy, total_steps=100)
         assert tuple(g["name"] for g in groups) == CANONICAL_PARAM_GROUP_ORDER
         by_name = {g["name"]: g for g in groups}
 
-        assert by_name["cross_gate_scalars"]["lr"] == pytest.approx(2e-3)
+        assert by_name["cross_gate_scalars"]["lr"] == pytest.approx(1e-3)
         assert by_name["cross_gate_scalars"]["weight_decay"] == 0.0
-        assert by_name["cross_gate_scalars"]["clip_norm"] is None
+        assert by_name["cross_gate_scalars"]["clip_norm"] == pytest.approx(1.0)
         assert by_name["cross_gate_scalars"]["scheduler"] == "wsd"
+        assert by_name["cross_gate_scalars"]["wsd_decay_fraction"] == pytest.approx(0.30)
         assert by_name["cross_gate_proj"]["lr"] == pytest.approx(5e-4)
         assert by_name["cross_gate_proj"]["clip_norm"] == pytest.approx(1.0)
         assert by_name["bridge_mlp"]["lr"] == pytest.approx(4e-4)
-        assert by_name["bridge_mlp"]["weight_decay"] == pytest.approx(1e-4)
+        assert by_name["bridge_mlp"]["weight_decay"] == pytest.approx(1e-2)
         assert by_name["cross_kv_proj"]["lr"] == pytest.approx(1.5e-4)
-        assert by_name["encoder_lora"]["lr"] == pytest.approx(8e-5)
+        assert by_name["encoder_lora"]["lr"] == pytest.approx(6e-5)
+        assert by_name["encoder_lora"]["weight_decay"] == pytest.approx(0.01)
         assert by_name["encoder_lora"]["scheduler"] == "cosine"
-        assert by_name["decoder_lora"]["lr"] == pytest.approx(4e-5)
+        assert by_name["decoder_lora"]["lr"] == pytest.approx(3e-5)
+        assert by_name["decoder_lora"]["weight_decay"] == pytest.approx(0.01)
         assert by_name["decoder_lora"]["scheduler"] == "cosine"
 
-        # Full trainable parameter coverage, zero duplicates, cross_scale frozen by default
+        # Full trainable parameter coverage, zero duplicates, cross_scale follows config
         ids = [id(p) for g in groups for p in g["params"]]
         assert len(ids) == len(set(ids))
         assert set(ids) == {id(p) for p in model.parameters() if p.requires_grad}
         all_names = [n for g in groups for n in g["param_names"]]
-        assert not any(n.endswith(".cross_scale") for n in all_names)
+        assert any(n.endswith(".cross_scale") for n in all_names) == bool(
+            config_mod.LEARNABLE_CROSS_SCALE
+        )
 
         # Downstream consumers: build_policy_optimizer, update_policy_learning_rates, manifest, table
         opt = build_policy_optimizer(groups, policy)
@@ -694,7 +718,7 @@ def test_build_training_groups_supports_unified_v4_all_families_and_legacy():
         rates_end = update_policy_learning_rates(opt, 99)
         assert set(rates_start) == set(CANONICAL_PARAM_GROUP_ORDER)
         for name in CANONICAL_PARAM_GROUP_ORDER:
-            assert rates_end[name] == pytest.approx(policy["groups"][name]["lr"] * 0.1)
+            assert rates_end[name] == pytest.approx(policy["groups"][name]["lr"] * 0.05)
         manifest = optimizer_group_manifest(groups)
         assert [m["name"] for m in manifest] == list(CANONICAL_PARAM_GROUP_ORDER)
         table = training_policy_table(groups, policy)
@@ -708,7 +732,8 @@ def test_build_training_groups_supports_unified_v4_all_families_and_legacy():
     base_model, base_policy = _tiny_model("e2b-it")
     base_groups = build_training_groups(base_model, base_policy, total_steps=50)
     assert [g["name"] for g in base_groups] == ["decoder_lora"]
-    assert base_groups[0]["lr"] == pytest.approx(4e-5)
+    assert base_groups[0]["lr"] == pytest.approx(3e-5)
+    assert base_groups[0]["weight_decay"] == pytest.approx(0.01)
     assert base_groups[0]["scheduler"] == "cosine"
 
     # 3. Legacy attention_lora_policy_v1 still works cleanly
