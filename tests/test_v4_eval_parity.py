@@ -724,3 +724,311 @@ def test_windowed_file_section_disjoint_split_and_train_eval_parity():
     assert "600: line_600 = 600" in b_dec
     assert "600: line_600 = 600" not in b_enc
     assert "500: line_500 = 500" not in b_dec
+
+
+def test_dynamic_token_budget_layer_checkpointing_priority_parity_and_restore():
+    import copy
+    from typing import Any, cast
+
+    import torch
+
+    from bifocalgemma.configuration_bifocalgemma import BifocalGemmaConfig
+    from bifocalgemma.modeling_bifocalgemma import BifocalGemmaForCausalLM
+    from bifocalgemma.models.memory_efficient import (
+        _ordered_checkpoint_layer_indices,
+        dynamic_layer_checkpointing,
+    )
+
+    torch.manual_seed(101)
+    cfg = BifocalGemmaConfig(encoder_size="E2B", decoder_size="E2B", tiny=True)
+    model_dyn = BifocalGemmaForCausalLM(cfg)
+    model_dyn.enable_memory_efficient_training(
+        query_chunk_size=16,
+        loss_chunk_size=16,
+        gradient_checkpointing=True,
+        attention_backend="sdpa",
+    )
+    model_dyn.train()
+    model_ref = copy.deepcopy(model_dyn)
+
+    dec = cast(Any, model_dyn.decoder)
+    enc = cast(Any, model_dyn.encoder)
+    dec_order = _ordered_checkpoint_layer_indices(dec)
+    layer_types = list(dec.config.layer_types)
+    seen_full = False
+    for idx in dec_order:
+        if layer_types[idx] == "full_attention":
+            seen_full = True
+        else:
+            assert not seen_full, "Sliding layers must precede full_attention layers"
+
+    # dec_tokens = 2 * 8 = 16, enc_tokens = 2 * 10 = 20.
+    # Budget covering all dec layers + 1 enc layer:
+    n_dec = len(dec.layers)
+    budget = n_dec * 16 + 20
+    object.__setattr__(model_dyn, "uncheckpointed_layer_tokens", budget)
+    object.__setattr__(model_ref, "uncheckpointed_layer_tokens", 0)
+
+    with dynamic_layer_checkpointing(model_dyn, enc_shape=(2, 10), dec_shape=(2, 8)):
+        assert all(not layer.gradient_checkpointing for layer in dec.layers)
+        enc_order = _ordered_checkpoint_layer_indices(enc)
+        assert not enc.layers[enc_order[0]].gradient_checkpointing
+        for idx in enc_order[1:]:
+            assert enc.layers[idx].gradient_checkpointing
+    # Restored on exit
+    assert all(layer.gradient_checkpointing for layer in dec.layers)
+    assert all(layer.gradient_checkpointing for layer in enc.layers)
+
+    # Restored even on exception
+    with pytest.raises(RuntimeError, match="boom"):
+        with dynamic_layer_checkpointing(model_dyn, enc_shape=(2, 10), dec_shape=(2, 8)):
+            raise RuntimeError("boom")
+    assert all(layer.gradient_checkpointing for layer in dec.layers)
+
+    # Exact forward + backward parity vs full checkpointing
+    enc_ids = torch.randint(5, 80, (2, 10))
+    enc_mask = torch.ones_like(enc_ids, dtype=torch.bool)
+    dec_ids = torch.randint(5, 80, (2, 8))
+    dec_mask = torch.ones_like(dec_ids, dtype=torch.bool)
+    labels = dec_ids.clone()
+    labels[:, :2] = -100
+
+    out_dyn = model_dyn(
+        input_ids=dec_ids,
+        attention_mask=dec_mask,
+        encoder_input_ids=enc_ids,
+        encoder_attention_mask=enc_mask,
+        labels=labels,
+        shift_labels=False,
+    )
+    out_ref = model_ref(
+        input_ids=dec_ids,
+        attention_mask=dec_mask,
+        encoder_input_ids=enc_ids,
+        encoder_attention_mask=enc_mask,
+        labels=labels,
+        shift_labels=False,
+    )
+    assert out_dyn.loss is not None and out_ref.loss is not None
+    out_dyn.loss.backward()
+    out_ref.loss.backward()
+    torch.testing.assert_close(out_dyn.loss, out_ref.loss, atol=1e-6, rtol=1e-6)
+    ref_params = dict(model_ref.named_parameters())
+    for name, param in model_dyn.named_parameters():
+        if param.grad is not None:
+            ref_grad = ref_params[name].grad
+            assert ref_grad is not None
+            torch.testing.assert_close(param.grad, ref_grad, atol=1e-5, rtol=1e-5)
+
+
+def test_validation_batches_sorted_grouping_token_cap_and_order_invariance():
+    from bifocalgemma.contracts import TokenizedRepairExample
+    from bifocalgemma.training.offline_sft import validation_batches
+
+    # Interleaved sources/tasks that previously flushed every single item
+    items = [
+        TokenizedRepairExample(
+            "i0", (2,) * 20, (2, 5), (6, 7), {"source": "s_b", "task_type": "qa"}
+        ),
+        TokenizedRepairExample(
+            "i1", (2,) * 4, (2, 5), (6, 7), {"source": "s_a", "task_type": "repair"}
+        ),
+        TokenizedRepairExample(
+            "i2", (2,) * 6, (2, 5), (6, 7), {"source": "s_b", "task_type": "qa"}
+        ),
+        TokenizedRepairExample(
+            "i3", (2,) * 5, (2, 5), (6, 7), {"source": "s_a", "task_type": "repair"}
+        ),
+        TokenizedRepairExample(
+            "i4", (2,) * 30, (2, 5), (6, 7), {"source": "s_a", "task_type": "repair"}
+        ),
+    ]
+    snapshot_ids = [x.instance_id for x in items]
+    batches = list(validation_batches(items, batch_size=4, max_batch_tokens=40))
+    # Caller list must not be mutated
+    assert [x.instance_id for x in items] == snapshot_ids
+    # i1 (len 8) + i3 (len 9) pack into one s_a batch (padded 2*9=18 <= 40),
+    # while i4 (len 34, 3*34=102 > 40) splits into its own s_a batch;
+    # i2 (len 10) + i0 (len 24 -> 2*24=48 > 40) split cleanly for s_b.
+    assert [[x.instance_id for x in b] for b in batches] == [
+        ["i1", "i3"],
+        ["i4"],
+        ["i2"],
+        ["i0"],
+    ]
+
+
+def test_benchmark_vram_upgrades_chunked_encode_macro_sort_and_tier_budgets(tmp_path, monkeypatch):
+    import json
+    from typing import Any
+
+    import torch
+
+    import bifocalgemma.data.tokenization as tok_mod
+    import bifocalgemma.evaluation.benchmark as bench_mod
+    from bifocalgemma.config import (
+        BENCHMARK_TIER_CONFIG,
+        MODEL_EVAL_FOOTPRINT,
+        V4_BENCHMARKS,
+        make_experiment_spec,
+    )
+    from bifocalgemma.inference.generation import GreedyGeneration
+
+    # 1. Verify updated tier budgets, SWE-QA medium tier, and 4it-4it footprint
+    assert MODEL_EVAL_FOOTPRINT["4it-4it"] == {"weights_gib": 28.3, "scale_factor": 1.00}
+    assert BENCHMARK_TIER_CONFIG["light"]["max_batch"] == 128
+    assert BENCHMARK_TIER_CONFIG["medium"]["max_batch"] == 96
+    assert BENCHMARK_TIER_CONFIG["medium_long"]["max_batch"] == 16
+    assert BENCHMARK_TIER_CONFIG["heavy"]["max_batch"] == 16
+    assert BENCHMARK_TIER_CONFIG["sft_eval"]["max_batch"] == 32
+
+    v4_by_col = {item["collection"]: item for item in V4_BENCHMARKS}
+    assert v4_by_col["sweqa_oracle_gemma32k_dec8k_v1"]["weight_tier"] == "medium"
+    assert v4_by_col["sweqa_noisy_oracle_gemma32k_dec8k_v1"]["weight_tier"] == "medium"
+    assert bench_mod.infer_benchmark_weight_tier({"collection": "sweqa_oracle_v1"}) == "medium"
+
+    assert (
+        bench_mod.resolve_optimal_eval_batch_size(
+            "4it-4it", v4_by_col["gsm8k_zero_shot_v2"], free_vram_gib=66.7
+        )
+        == 128
+    )
+    assert (
+        bench_mod.resolve_optimal_eval_batch_size(
+            "4it-4it", v4_by_col["sweqa_oracle_gemma32k_dec8k_v1"], free_vram_gib=66.7
+        )
+        == 96
+    )
+    assert (
+        bench_mod.resolve_optimal_eval_batch_size(
+            "4it-4it", v4_by_col["reponiah_gemma32k_dec8k_v1"], free_vram_gib=66.7
+        )
+        == 16
+    )
+
+    # 2. Verify 4-row chunked encode_context in batched_greedy_decode when bsz > 4 and max_enc_len >= 8192
+    from bifocalgemma.configuration_bifocalgemma import BifocalGemmaConfig
+    from bifocalgemma.modeling_bifocalgemma import BifocalGemmaForCausalLM
+
+    cfg = BifocalGemmaConfig(encoder_size="E2B", decoder_size="E2B", tiny=True)
+    tiny_model = BifocalGemmaForCausalLM(cfg).eval()
+    encode_batch_sizes: list[int] = []
+    orig_encode = tiny_model.encode_context
+
+    def spy_encode(input_ids: torch.Tensor, attention_mask: torch.Tensor | None = None, **kw: Any):
+        encode_batch_sizes.append(input_ids.shape[0])
+        # Project only first 8 tokens internally for fast CPU test while returning exact [B, L, D] shape
+        short_out = orig_encode(
+            input_ids[:, :8], attention_mask[:, :8] if attention_mask is not None else None, **kw
+        )
+        out = short_out.new_zeros((input_ids.shape[0], input_ids.shape[1], short_out.shape[-1]))
+        out[:, :8] = short_out
+        return out
+
+    monkeypatch.setattr(tiny_model, "encode_context", spy_encode)
+    enc_seqs = [tuple([10 + b] * 8192) for b in range(6)]
+    pref_seqs: list[tuple[int, ...]] = [(2, 15, 16 + b) for b in range(6)]
+    gens = bench_mod.batched_greedy_decode(
+        tiny_model,
+        enc_seqs,
+        pref_seqs,
+        max_new_tokens_list=2,
+        max_total_decoder_tokens=64,
+    )
+    assert encode_batch_sizes == [4, 2]
+    assert len(gens) == 6
+
+    # 3. Verify macro-window length-sorted batching preserves original predictions.jsonl order + OOM split
+    class LenTok:
+        bos_token_id = 2
+
+        def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+            return [2] + [10 + (i % 20) for i in range(max(1, len(text.split())))]
+
+        def apply_chat_template(self, msgs: Any, **kw: Any) -> str:
+            return str(msgs[0]["content"])
+
+        def decode(self, ids: list[int], **kw: Any) -> str:
+            return f"The answer is {'ABCD'[ids[0] % 4]}."
+
+    decode_calls: list[list[int]] = []
+    oom_triggered = [False]
+
+    def fake_batched_decode(
+        model: Any,
+        b_enc: list[tuple[int, ...]],
+        b_pref: list[tuple[int, ...]],
+        *,
+        max_new_tokens_list: list[int] | int,
+        **kw: Any,
+    ) -> list[GreedyGeneration]:
+        if not oom_triggered[0] and len(b_pref) >= 4:
+            oom_triggered[0] = True
+            raise torch.cuda.OutOfMemoryError("simulated OOM on bs=4")
+        decode_calls.append([len(p) for p in b_pref])
+        # Encode distinctive token ID from prefix length so we prove exact un-permuted restoration!
+        return [
+            GreedyGeneration((len(p),), "eos", len(e), len(p))
+            for e, p in zip(b_enc, b_pref, strict=True)
+        ]
+
+    monkeypatch.setattr(tok_mod, "load_verified_tokenizer", lambda *_a, **_k: (LenTok(), {}))
+    monkeypatch.setattr(bench_mod, "batched_greedy_decode", fake_batched_decode)
+
+    col_dir = tmp_path / "macro_bench"
+    (col_dir / "eval_private").mkdir(parents=True)
+    # Deliberately unsorted prompt lengths: 30, 5, 20, 8, 25
+    word_counts = [30, 5, 20, 8, 25]
+    in_lines = []
+    gold_lines = []
+    for idx, wc in enumerate(word_counts):
+        iid = f"case-{idx}"
+        in_lines.append(
+            json.dumps(
+                {
+                    "role": "eval",
+                    "instance_id": iid,
+                    "task_type": "mcq",
+                    "instruction": " ".join([f"w{k}" for k in range(wc)]),
+                    "context": "",
+                    "max_new_tokens": 16,
+                }
+            )
+        )
+        gold_lines.append(json.dumps({"instance_id": iid, "answer": "A"}))
+    (col_dir / "eval_inputs.jsonl").write_text("\n".join(in_lines) + "\n", encoding="utf-8")
+    (col_dir / "eval_private/specs.jsonl").write_text(
+        "\n".join(gold_lines) + "\n", encoding="utf-8"
+    )
+
+    out_dir = tmp_path / "macro_out"
+    rep = bench_mod.run_batched_context_benchmark(
+        torch.nn.Linear(1, 1),
+        make_experiment_spec("e2b-it"),
+        col_dir,
+        out_dir,
+        tokenizer_cache=tmp_path,
+        checkpoint_identity={"sha": "macro-test"},
+        batch_size=4,
+        encoder_limit=4096,
+        decoder_limit=1024,
+        max_new_tokens=16,
+        allow_execution=False,
+    )
+    assert oom_triggered[0]
+    assert rep["total"] == 5
+    # Sub-batches were executed in non-decreasing prefix-length order across the macro-window
+    flat_decoded_lens = [x for call in decode_calls for x in call]
+    assert flat_decoded_lens == sorted(flat_decoded_lens)
+    # Journal records MUST be written in exact original input order (case-0 .. case-4)
+    written = [
+        json.loads(line)
+        for line in (out_dir / "predictions.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert [r["instance_id"] for r in written] == [f"case-{i}" for i in range(5)]
+    # And each row received its own matching generation (not a neighbor's sorted generation!)
+    actual_pref_lens = [r["decoder_prefix_tokens"] for r in written]
+    assert actual_pref_lens[0] > actual_pref_lens[1] < actual_pref_lens[2]
+    for r in written:
+        expected_letter = "ABCD"[r["decoder_prefix_tokens"] % 4]
+        assert f"answer is {expected_letter}." in r["completion"]

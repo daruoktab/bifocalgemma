@@ -814,19 +814,27 @@ def compute_step_loss(
         output = model.forward_loss(batch) if hasattr(model, "forward_loss") else model(batch)
         return output.loss
 
-    has_encoder = getattr(model, "encoder", None) is not None
-    if has_encoder:
-        encoder_states = model.encode_context(batch.encoder_input_ids, batch.encoder_attention_mask)
-        encoder_mask = batch.encoder_attention_mask
-    else:
-        encoder_states, encoder_mask = None, None
+    from bifocalgemma.models.memory_efficient import dynamic_layer_checkpointing
 
-    decoder_hidden = model._decode_hidden(
-        batch.decoder_input_ids,
-        batch.decoder_attention_mask,
-        encoder_states,
-        encoder_mask,
-    )
+    has_encoder = getattr(model, "encoder", None) is not None
+    enc_shape = batch.encoder_input_ids.shape if has_encoder else None
+    with dynamic_layer_checkpointing(
+        model, enc_shape=enc_shape, dec_shape=batch.decoder_input_ids.shape
+    ):
+        if has_encoder:
+            encoder_states = model.encode_context(
+                batch.encoder_input_ids, batch.encoder_attention_mask
+            )
+            encoder_mask = batch.encoder_attention_mask
+        else:
+            encoder_states, encoder_mask = None, None
+
+        decoder_hidden = model._decode_hidden(
+            batch.decoder_input_ids,
+            batch.decoder_attention_mask,
+            encoder_states,
+            encoder_mask,
+        )
     diff_ids = getattr(model, "diff_token_ids", None) or diff_token_ids or {}
     effective_task_types = (
         task_types if task_types is not None else getattr(batch, "task_types", None)

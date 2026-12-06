@@ -597,7 +597,7 @@ def run_matrix_stage(
     collator = RepairCollator()
     recent_step_seconds: list[float] = []
     cuda_empty_cache_threshold = (
-        int(torch.cuda.get_device_properties(device).total_memory * 0.85)
+        int(torch.cuda.get_device_properties(device).total_memory * 0.95)
         if device.type == "cuda"
         else 0
     )

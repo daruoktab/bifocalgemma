@@ -470,7 +470,7 @@ BENCHMARKS: list[dict[str, Any]] = [
         "decoder_limit": 8192,
         "max_new_tokens": 256,
         "sample_limit": None,
-        "weight_tier": "medium_long",
+        "weight_tier": "medium",
     },
     {
         "collection": "sweqa_noisy_oracle_gemma32k_dec8k_v1",
@@ -478,7 +478,7 @@ BENCHMARKS: list[dict[str, Any]] = [
         "decoder_limit": 8192,
         "max_new_tokens": 256,
         "sample_limit": None,
-        "weight_tier": "medium_long",
+        "weight_tier": "medium",
     },
     {
         "collection": "gsm8k_zero_shot_v2",
@@ -563,7 +563,7 @@ V4_BENCHMARKS: list[dict[str, Any]] = [
         "decoder_limit": 8192,
         "max_new_tokens": 256,
         "sample_limit": None,
-        "weight_tier": "medium_long",
+        "weight_tier": "medium",
     },
     {
         "collection": "sweqa_noisy_oracle_gemma32k_dec8k_v1",
@@ -571,7 +571,7 @@ V4_BENCHMARKS: list[dict[str, Any]] = [
         "decoder_limit": 8192,
         "max_new_tokens": 256,
         "sample_limit": None,
-        "weight_tier": "medium_long",
+        "weight_tier": "medium",
     },
     {
         "collection": "gsm8k_zero_shot_v2",
@@ -610,16 +610,16 @@ V4_BENCHMARKS: list[dict[str, Any]] = [
 ]
 
 MODEL_EVAL_FOOTPRINT: dict[str, dict[str, float]] = {
-    "e2b-it": {"weights_gib": 5.2, "scale_factor": 1.60},
-    "2base-2it": {"weights_gib": 9.8, "scale_factor": 1.25},
-    "2it-2it": {"weights_gib": 9.8, "scale_factor": 1.25},
-    "e4b-it": {"weights_gib": 9.6, "scale_factor": 1.15},
-    "4base-2it": {"weights_gib": 13.2, "scale_factor": 1.00},
-    "4it-2it": {"weights_gib": 13.2, "scale_factor": 1.00},
-    "2base-4it": {"weights_gib": 13.2, "scale_factor": 0.95},
-    "2it-4it": {"weights_gib": 13.2, "scale_factor": 0.95},
-    "4base-4it": {"weights_gib": 16.5, "scale_factor": 0.75},
-    "4it-4it": {"weights_gib": 16.5, "scale_factor": 0.75},
+    "e2b-it": {"weights_gib": 9.5, "scale_factor": 1.50},
+    "2base-2it": {"weights_gib": 13.0, "scale_factor": 1.25},
+    "2it-2it": {"weights_gib": 13.0, "scale_factor": 1.25},
+    "e4b-it": {"weights_gib": 15.0, "scale_factor": 1.25},
+    "4base-2it": {"weights_gib": 20.5, "scale_factor": 1.15},
+    "4it-2it": {"weights_gib": 20.5, "scale_factor": 1.15},
+    "2base-4it": {"weights_gib": 20.5, "scale_factor": 1.15},
+    "2it-4it": {"weights_gib": 20.5, "scale_factor": 1.15},
+    "4base-4it": {"weights_gib": 28.3, "scale_factor": 1.00},
+    "4it-4it": {"weights_gib": 28.3, "scale_factor": 1.00},
 }
 
 # Intra-window length-grouped micro-batch budgets calibrated from 95 GiB Molab VRAM peaks
@@ -645,9 +645,9 @@ V4_TRAIN_MICROBATCH_PROFILE: dict[str, dict[str, int]] = {
 }
 
 BENCHMARK_TIER_CONFIG: dict[str, dict[str, float | int]] = {
-    "light": {"per_sample_gib": 2.4, "base_batch": 10, "max_batch": 16},
-    "medium": {"per_sample_gib": 3.6, "base_batch": 6, "max_batch": 12},
-    "medium_long": {"per_sample_gib": 5.8, "base_batch": 4, "max_batch": 8},
-    "heavy": {"per_sample_gib": 8.5, "base_batch": 3, "max_batch": 6},
-    "sft_eval": {"per_sample_gib": 5.0, "base_batch": 4, "max_batch": 8},
+    "light": {"per_sample_gib": 0.45, "base_batch": 96, "max_batch": 128},
+    "medium": {"per_sample_gib": 0.60, "base_batch": 64, "max_batch": 96},
+    "medium_long": {"per_sample_gib": 3.60, "base_batch": 12, "max_batch": 16},
+    "heavy": {"per_sample_gib": 3.80, "base_batch": 12, "max_batch": 16},
+    "sft_eval": {"per_sample_gib": 1.80, "base_batch": 24, "max_batch": 32},
 }

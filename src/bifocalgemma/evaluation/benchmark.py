@@ -57,11 +57,11 @@ def infer_benchmark_weight_tier(benchmark_item: dict[str, Any] | None) -> str:
     name = str(benchmark_item.get("collection", "")).lower()
     if "gsm8k" in name:
         return "light"
-    if "humanevalfix" in name:
+    if "humanevalfix" in name or "sweqa" in name:
         return "medium"
     if "crosscodelong" in name:
         return "heavy"
-    if "longcodeqa" in name or "sweqa" in name or "reponiah" in name:
+    if "longcodeqa" in name or "reponiah" in name:
         return "medium_long"
     enc_lim = int(benchmark_item.get("encoder_limit", 32768))
     if enc_lim <= 4096:
@@ -99,13 +99,16 @@ def resolve_optimal_eval_batch_size(
                 else torch.cuda.current_device()
             )
             free_bytes, _ = torch.cuda.mem_get_info(dev_idx)
-            free_vram_gib = float(free_bytes) / (1024.0**3)
+            reclaimable = max(
+                0, torch.cuda.memory_reserved(dev_idx) - torch.cuda.memory_allocated(dev_idx)
+            )
+            free_vram_gib = (free_bytes + reclaimable) / (1024.0**3)
         except Exception:
             free_vram_gib = None
 
     if free_vram_gib is not None:
-        usable_gib = max(0.0, float(free_vram_gib) - 6.0)
-        vram_batch = int(usable_gib // max(0.5, per_sample_gib))
+        usable_gib = max(0.0, free_vram_gib - 6.0)
+        vram_batch = int(usable_gib // max(0.1, per_sample_gib))
         return max(1, min(max_cap, vram_batch))
 
     # Deterministic default for 80 GiB Molab GPU when running on CPU / offline inspection
@@ -315,7 +318,19 @@ def batched_greedy_decode(
                                 enc_ids, dtype=torch.long, device=device
                             )
                             enc_mask[b, : len(enc_ids)] = True
-                    states = model.encode_context(enc_tensor, enc_mask)
+                    if bsz > 4 and max_enc_len >= 8192:
+                        states = torch.cat(
+                            [
+                                model.encode_context(
+                                    enc_tensor[start : start + 4],
+                                    enc_mask[start : start + 4],
+                                )
+                                for start in range(0, bsz, 4)
+                            ],
+                            dim=0,
+                        )
+                    else:
+                        states = model.encode_context(enc_tensor, enc_mask)
                 else:
                     states = model.decoder.embed_tokens.weight.new_empty(
                         bsz, 0, model.decoder.config.hidden_size
@@ -604,18 +619,17 @@ def run_batched_context_benchmark(
     cursor = 0
 
     while cursor < len(remaining_rows):
-        chunk_rows = remaining_rows[cursor : cursor + current_batch_size]
-        chunk_start_index = len(completed) + 1
-        chunk_started = time.monotonic()
+        macro_width = max(1, min(len(remaining_rows) - cursor, current_batch_size * 8))
+        window_rows = remaining_rows[cursor : cursor + macro_width]
 
         batch_enc: list[tuple[int, ...]] = []
         batch_pref: list[tuple[int, ...]] = []
         batch_budgets: list[int] = []
         batch_paired_prefix_sizes: list[int] = []
         batch_number_lines: list[bool] = []
-        max_total_dec = 0
+        batch_totals: list[int] = []
 
-        for row in chunk_rows:
+        for row in window_rows:
             cap = min(encoder_limit, row.get("max_encoder_tokens", encoder_limit))
             row_cap = row.get("max_new_tokens")
             reserve_tokens = (
@@ -697,59 +711,97 @@ def run_batched_context_benchmark(
             batch_budgets.append(new_tokens)
             batch_paired_prefix_sizes.append(paired_prefix_size)
             batch_number_lines.append(used_number_lines)
-            max_total_dec = max(max_total_dec, total)
+            batch_totals.append(total)
 
-        activity(
-            {
-                "instance_id": chunk_rows[0]["instance_id"],
-                "items_done": len(completed),
-                "items_total": len(ids),
-                "active_case": chunk_start_index,
-                "stage": "benchmark_case_started",
-                "generated_tokens": 0,
-                "eval_batch_size": len(chunk_rows),
-            },
-            force=True,
+        sorted_order = sorted(
+            range(len(window_rows)),
+            key=lambda idx: (len(batch_enc[idx]), len(batch_pref[idx]), idx),
         )
+        window_generations: list[GreedyGeneration | None] = [None] * len(window_rows)
+        window_case_seconds: list[float] = [0.0] * len(window_rows)
+        window_eval_bs: list[int] = [1] * len(window_rows)
 
-        try:
-            generations = batched_greedy_decode(
-                model,
-                batch_enc,
-                batch_pref,
-                max_new_tokens_list=batch_budgets,
-                max_total_decoder_tokens=max_total_dec,
-                progress=lambda event: activity(
-                    {
-                        "instance_id": chunk_rows[0]["instance_id"],
-                        "items_done": len(completed),
-                        "items_total": len(ids),
-                        "active_case": chunk_start_index,
-                        **event,
-                        "case_elapsed_seconds": time.monotonic() - chunk_started,
-                    }
-                ),
-                use_cache=use_cache,
+        sub_cursor = 0
+        while sub_cursor < len(sorted_order):
+            sub_indices = sorted_order[sub_cursor : sub_cursor + current_batch_size]
+            sub_start_index = len(completed) + sub_cursor + 1
+            sub_started = time.monotonic()
+            lead_id = window_rows[sub_indices[0]]["instance_id"]
+            done_so_far = len(completed) + sub_cursor
+
+            activity(
+                {
+                    "instance_id": lead_id,
+                    "items_done": done_so_far,
+                    "items_total": len(ids),
+                    "active_case": sub_start_index,
+                    "stage": "benchmark_case_started",
+                    "generated_tokens": 0,
+                    "eval_batch_size": len(sub_indices),
+                },
+                force=True,
             )
-        except torch.cuda.OutOfMemoryError:
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-            if current_batch_size > 1:
-                current_batch_size = max(1, current_batch_size // 2)
-                continue
-            raise
 
-        per_item_seconds = (time.monotonic() - chunk_started) / max(1, len(chunk_rows))
-        for row, generated, enc, prefix, budget, paired_prefix_size, used_number_lines in zip(
-            chunk_rows,
-            generations,
+            try:
+                sub_generations = batched_greedy_decode(
+                    model,
+                    [batch_enc[idx] for idx in sub_indices],
+                    [batch_pref[idx] for idx in sub_indices],
+                    max_new_tokens_list=[batch_budgets[idx] for idx in sub_indices],
+                    max_total_decoder_tokens=max(batch_totals[idx] for idx in sub_indices),
+                    progress=lambda event, _lead=lead_id, _done=done_so_far, _case=sub_start_index, _started=sub_started: (
+                        activity(
+                            {
+                                "instance_id": _lead,
+                                "items_done": _done,
+                                "items_total": len(ids),
+                                "active_case": _case,
+                                **event,
+                                "case_elapsed_seconds": time.monotonic() - _started,
+                            }
+                        )
+                    ),
+                    use_cache=use_cache,
+                )
+            except torch.cuda.OutOfMemoryError:
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                if current_batch_size > 1:
+                    current_batch_size = max(1, current_batch_size // 2)
+                    continue
+                raise
+
+            sub_per_item = (time.monotonic() - sub_started) / max(1, len(sub_indices))
+            for orig_idx, gen in zip(sub_indices, sub_generations, strict=True):
+                window_generations[orig_idx] = gen
+                window_case_seconds[orig_idx] = sub_per_item
+                window_eval_bs[orig_idx] = len(sub_indices)
+            sub_cursor += len(sub_indices)
+
+        for (
+            row,
+            maybe_generated,
+            enc,
+            prefix,
+            budget,
+            paired_prefix_size,
+            used_number_lines,
+            per_item_seconds,
+            item_eval_bs,
+        ) in zip(
+            window_rows,
+            window_generations,
             batch_enc,
             batch_pref,
             batch_budgets,
             batch_paired_prefix_sizes,
             batch_number_lines,
+            window_case_seconds,
+            window_eval_bs,
             strict=True,
         ):
+            assert maybe_generated is not None
+            generated = maybe_generated
             index = len(completed) + 1
             tokens = generated.token_ids
             if tokens and tokens[-1] in (1, 106, 50):
@@ -778,7 +830,7 @@ def run_batched_context_benchmark(
                 "number_lines": used_number_lines,
                 "overflow_unnumbered_fallback": not used_number_lines,
                 "case_seconds": per_item_seconds,
-                "eval_batch_size": len(chunk_rows),
+                "eval_batch_size": item_eval_bs,
                 **scoring,
             }
             with predictions.open("a", encoding="utf-8", newline="\n") as out_stream:
@@ -794,9 +846,9 @@ def run_batched_context_benchmark(
                         "stage": "benchmark_progress",
                         "items_done": index,
                         "items_total": len(ids),
-                        "message": f"{benchmark_name}: {index:,}/{len(ids):,} (batch={len(chunk_rows)})",
+                        "message": f"{benchmark_name}: {index:,}/{len(ids):,} (batch={item_eval_bs})",
                         "benchmark": benchmark_name,
-                        "eval_batch_size": len(chunk_rows),
+                        "eval_batch_size": item_eval_bs,
                         "benchmark_elapsed_seconds": clock.elapsed(),
                         "unobserved_gap_seconds": clock.gap,
                         "benchmark_eta_seconds": (time.perf_counter() - started)
@@ -807,7 +859,7 @@ def run_batched_context_benchmark(
                         **resource_snapshot(device),
                     }
                 )
-        cursor += len(chunk_rows)
+        cursor += len(window_rows)
 
     scored = all(r["correct"] is not None for r in completed)
     clock.close()

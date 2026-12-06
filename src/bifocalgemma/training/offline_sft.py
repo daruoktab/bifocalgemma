@@ -164,17 +164,54 @@ def restore_sft_checkpoint(
     return state
 
 
-def validation_batches(examples, batch_size):
+def _validation_item_length(item):
+    return (
+        len(getattr(item, "encoder_ids", ()))
+        + len(getattr(item, "decoder_prefix_ids", ()))
+        + len(getattr(item, "target_ids", ()))
+    )
+
+
+def validation_batches(examples, batch_size, *, max_batch_tokens: int = 262_144):
     """Keep source/task attribution exact without changing the evaluation cohort."""
+    eff_bs = max(1, int(batch_size))
+    eff_max_tokens = max(1, max_batch_tokens)
+    ordered = sorted(
+        examples,
+        key=lambda item: (
+            (getattr(item, "metadata", None) or {}).get("source", "unknown"),
+            (getattr(item, "metadata", None) or {}).get("task_type", "repair"),
+            _validation_item_length(item),
+        ),
+    )
     pending = []
     previous_key = None
-    for item in examples:
-        key = (item.metadata.get("source", "unknown"), item.metadata.get("task_type", "repair"))
-        if pending and (len(pending) == batch_size or key != previous_key):
+    cur_max_enc = 0
+    cur_max_dec = 0
+    for item in ordered:
+        meta = getattr(item, "metadata", None) or {}
+        key = (meta.get("source", "unknown"), meta.get("task_type", "repair"))
+        enc_len = len(getattr(item, "encoder_ids", ()))
+        dec_len = len(getattr(item, "decoder_prefix_ids", ())) + len(
+            getattr(item, "target_ids", ())
+        )
+        cand_len = len(pending) + 1
+        cand_max_enc = max(cur_max_enc, enc_len)
+        cand_max_dec = max(cur_max_dec, dec_len)
+        cand_tokens = (cand_max_enc + cand_max_dec) * cand_len
+        if pending and (
+            len(pending) == eff_bs or key != previous_key or cand_tokens > eff_max_tokens
+        ):
             yield pending
-            pending = []
-        pending.append(item)
-        previous_key = key
+            pending = [item]
+            previous_key = key
+            cur_max_enc = enc_len
+            cur_max_dec = dec_len
+        else:
+            pending.append(item)
+            previous_key = key
+            cur_max_enc = cand_max_enc
+            cur_max_dec = cand_max_dec
     if pending:
         yield pending
 

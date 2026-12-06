@@ -3,14 +3,14 @@
   "reason": "New 2.0-epoch v4-ep2 training identity (5,992 steps, 15% Stage-1 = 899 steps), @@ hunk-span diff weighting, length_capped=256 loss, anti-overfitting LoRA/bridge regularization, tightened anti-shortcut + encoder retrieval aug, active subfolder reset to latest across all 10 matrix models, and training-equivalent sm_120 99 KiB compiled dynamic FlexAttention + shared BlockMask + fused CUDA SDPA/AdamW/ProbeLoRA.",
   "baseline_runtime_sha256": "bc625b19d22d4d8e57eb40e2e019205b8533cb88ffd9f01c759fc65b54f93df7",
   "baseline_training_semantics_sha256": "bb2bd02692ed4572b75898f44f1b97d9e4ef26a231e9455844799c2941495cec",
-  "approved_source_semantics_sha256": "d077295f2868c1b4a8ff3d0b543692d75259bcec3afd08666b03b9fce8a7d026",
-  "source_semantics_sha256": "d077295f2868c1b4a8ff3d0b543692d75259bcec3afd08666b03b9fce8a7d026",
+  "approved_source_semantics_sha256": "accd22ef5d4af6d031c00bf37833eae29e3cd4883ac53720979230539d6f088a",
+  "source_semantics_sha256": "accd22ef5d4af6d031c00bf37833eae29e3cd4883ac53720979230539d6f088a",
   "reviewed_changed_files": {
     "__main__.py": {
       "after": "329ed62ac2b62817872f2606bdd1e89fbd68f99a73a2313426327812f181e248"
     },
     "config.py": {
-      "after": "d98f0213b438af1747ef16b7a4e0e36c8270ccb61292d62ffb4c6c10a3ea66fa"
+      "after": "40a2e54998951fa5bf0ca8eae0da024d4348b6e81e21d6b79574c4597e97b9ac"
     },
     "configuration_bifocalgemma.py": {
       "after": "ee33596aa7096f07a2524f6c82e7ad001698f3ea4306cd73d5b8bd8dffafa894"
@@ -34,7 +34,7 @@
       "after": "5d858e61d240e2d89b3309ca1f8cb3d65ab2223e13303744ff8d56c7f8f0da0c"
     },
     "evaluation/benchmark.py": {
-      "after": "554eacdc9d5514120ed6fc079e5723058e01befa06725bee699ae2ab670ff7e8"
+      "after": "186be645fde6e29b23c9e4ea949241e207b6a06e90976039dfe723617aff08c1"
     },
     "evaluation/context.py": {
       "after": "192eedb8058e03f4376e869329bf7158079ace0214eb365d24d2ec2114934691"
@@ -49,7 +49,7 @@
       "after": "f51989af2a2764e87009c7de6aa38ea222eebf174e829685fe8216365bf2bcbd"
     },
     "modeling_bifocalgemma.py": {
-      "after": "e0fd47e55aafa4461e3a3986ec6414cd342398e5b9a0893d2e7d3365254f70b1"
+      "after": "872a49a95d09866ab8ae05df5347b1b384c5ef6ce35b60643f578f9098f202bc"
     },
     "models/bridge.py": {
       "after": "c39a414ad5373da1d0739d0e255f4b5ae3390e5264249f605bd82ef4fca6e0b2"
@@ -57,11 +57,14 @@
     "models/cross_attention.py": {
       "after": "681d2cec095497a467eed67534c7cba9bacfae7440643be13b6021a0ce75e257"
     },
+    "models/flex_attention.py": {
+      "after": "96152056802e1b5b480125b8ae9413a26fa34ca72f382bdc7be91df47ac3eb9f"
+    },
     "models/inference_cache.py": {
       "after": "7c4a99880b28a065e9c01266331f6b523c06a6076fda3836fe593a33c793061b"
     },
     "models/memory_efficient.py": {
-      "after": "f0f8f3a4558e43507399e4b7c20025e0f025a5b0969233225d30464c0e7d8a4b"
+      "after": "b8cbfb2ceb70ecedd4d5feb58e1971ac8f5f29e1a9fe4bc3028f34545746662a"
     },
     "scaffold.py": {
       "after": "0000dfb3dacc93d6c3bb31b135f9f438cc8f34b81ffc9d1c7a86e8a44868a885"
@@ -82,10 +85,16 @@
       "after": "983c0b95947c3a79f7fac0a588350555db44da5465e9eabc0053d1aef6053b5e"
     },
     "training/matrix.py": {
-      "after": "46c9560b9548c8074c8aa81a6f06c5f82a284c9af6677d0222119a07053d63e5"
+      "after": "320ca7d814ba119dfa6cf2feb62b8051e01c5c7f11ba34b6e7755397c4c982fa"
+    },
+    "training/memory_probe.py": {
+      "after": "9bf408f392ea82260a02646626fd15a51906fbe0f0766aae8b4c8e94c5d70258"
     },
     "training/objectives.py": {
-      "after": "352cef75428b1f13de12f4c997b85f0df33ee4966cfd35cf19fc6f80adfd8d52"
+      "after": "d0a13224d8dc6b0e5dc8c5b028afac6d62c70ee55e6b32ebecaf564bad4efb7e"
+    },
+    "training/offline_sft.py": {
+      "after": "a76aa655a2a415c6c9d238035809e2989d73e1cc81d5ba19fafdc5cd0e29de77"
     },
     "training/policy.py": {
       "after": "c889b459bff56d1b12451e975af5212cca173aee7c6367be40b484fb263d212c"
@@ -101,12 +110,6 @@
     },
     "training/stage.py": {
       "after": "c1bd327d7f26e431e69b0f41778f69a1daee130dec2c9c393428c8293d5dd42d"
-    },
-    "models/flex_attention.py": {
-      "after": "96152056802e1b5b480125b8ae9413a26fa34ca72f382bdc7be91df47ac3eb9f"
-    },
-    "training/memory_probe.py": {
-      "after": "9bf408f392ea82260a02646626fd15a51906fbe0f0766aae8b4c8e94c5d70258"
     }
   }
 }

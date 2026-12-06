@@ -41,9 +41,9 @@
     "ast_empty": true
   },
   "configs/training_resume_compatibility.json": {
-    "mtime": 1796553925.0797057,
-    "seen": 1796553932.3764656,
-    "ast_hash": "461a81d22204c21cca2a06977a617e59",
+    "mtime": 1796575523.097379,
+    "seen": 1796575539.5409026,
+    "ast_hash": "d60620651b248724c0f6dcdfe2770e97",
     "semantic_hash": ""
   },
   "docs/data/all_six_pool_tokenization_20261009.json": {
@@ -318,75 +318,75 @@
     "semantic_hash": ""
   },
   "notebooks/bifocalgemma_repository_study.py": {
-    "mtime": 1796553926.308776,
-    "seen": 1796553932.3764656,
-    "ast_hash": "645bff2acb2da2733c76d4d0b62b2ac0",
+    "mtime": 1796575524.4163356,
+    "seen": 1796575539.5409026,
+    "ast_hash": "d826a8cf2f173720aab4d26e8528ea6a",
     "semantic_hash": ""
   },
   "notebooks/runtime-manifest.json": {
-    "mtime": 1796552918.2308085,
-    "seen": 1796553932.3764656,
-    "ast_hash": "18c29d8ce62a4d053481ca56b8280472",
+    "mtime": 1796554468.1923428,
+    "seen": 1796575539.5409026,
+    "ast_hash": "855b7a830fa6dcd021344664a4f59d3c",
     "semantic_hash": ""
   },
   "notebooks/train_2base_2it.py": {
-    "mtime": 1796552918.315941,
-    "seen": 1796553932.3764656,
-    "ast_hash": "5ae14292f98298b3e89a6ca194e56bc7",
+    "mtime": 1796554468.270316,
+    "seen": 1796575539.5409026,
+    "ast_hash": "a9a50e03ea525bf7868d661c246d85c4",
     "semantic_hash": ""
   },
   "notebooks/train_2base_4it.py": {
-    "mtime": 1796552918.7312424,
-    "seen": 1796553932.3764656,
-    "ast_hash": "23a0e53fa9e2a43df0ec1ce8a30d12a9",
+    "mtime": 1796554468.4885948,
+    "seen": 1796575539.5409026,
+    "ast_hash": "50b43eba61534db901853fc93946b272",
     "semantic_hash": ""
   },
   "notebooks/train_2it_2it.py": {
-    "mtime": 1796552918.3719537,
-    "seen": 1796553932.3764656,
-    "ast_hash": "a9a3738a1928d07e5aa66d6f42cbda02",
+    "mtime": 1796554468.2942326,
+    "seen": 1796575539.5409026,
+    "ast_hash": "347a05fcc519a85f365e3af8d1452cd0",
     "semantic_hash": ""
   },
   "notebooks/train_2it_4it.py": {
-    "mtime": 1796552918.7800026,
-    "seen": 1796553932.3764656,
-    "ast_hash": "38b7c80444b6efc1de79eb8a3785cfc4",
+    "mtime": 1796554468.532897,
+    "seen": 1796575539.5409026,
+    "ast_hash": "d56648fb8332904ab288dd1cdd53ac81",
     "semantic_hash": ""
   },
   "notebooks/train_4base_2it.py": {
-    "mtime": 1796552918.5835633,
-    "seen": 1796553932.3764656,
-    "ast_hash": "3309170829d536c05e7076f633de2afb",
+    "mtime": 1796554468.4221609,
+    "seen": 1796575539.5409026,
+    "ast_hash": "520af34b0ebc7929446a5adcaf9464d4",
     "semantic_hash": ""
   },
   "notebooks/train_4base_4it.py": {
-    "mtime": 1796552918.4599764,
-    "seen": 1796553932.3764656,
-    "ast_hash": "e407f348c5f1c8824c5ceb638c598801",
+    "mtime": 1796554468.3429132,
+    "seen": 1796575539.5409026,
+    "ast_hash": "4cae14db679b1412b9581b96ebd17ca3",
     "semantic_hash": ""
   },
   "notebooks/train_4it_2it.py": {
-    "mtime": 1796552918.671727,
-    "seen": 1796553932.3764656,
-    "ast_hash": "ed8b99d35373b9613fcb7f4e6adb4cd5",
+    "mtime": 1796554468.4523656,
+    "seen": 1796575539.5409026,
+    "ast_hash": "b50809bf7e69ef680cdc9bddcf3f9802",
     "semantic_hash": ""
   },
   "notebooks/train_4it_4it.py": {
-    "mtime": 1796552918.523997,
-    "seen": 1796553932.3764656,
-    "ast_hash": "cf8eefd477ad72f22d66cc32cb64c844",
+    "mtime": 1796554468.382265,
+    "seen": 1796575539.5409026,
+    "ast_hash": "e3d163187dd4ab43170dde7b3a2f45fc",
     "semantic_hash": ""
   },
   "notebooks/train_e2b_it.py": {
-    "mtime": 1796552918.8318565,
-    "seen": 1796553932.3764656,
-    "ast_hash": "0eaef6f99180e737fbbbf55f9336bef4",
+    "mtime": 1796554468.570125,
+    "seen": 1796575539.5409026,
+    "ast_hash": "78846ba1ef6d0376707e557d7c0f49db",
     "semantic_hash": ""
   },
   "notebooks/train_e4b_it.py": {
-    "mtime": 1796552918.9055498,
-    "seen": 1796553932.3764656,
-    "ast_hash": "758bfd95d66d3950f1795692ac3068e6",
+    "mtime": 1796554468.614662,
+    "seen": 1796575539.5409026,
+    "ast_hash": "2e47964f229255df536ff90cef13654d",
     "semantic_hash": ""
   },
   "pyproject.toml": {
@@ -454,9 +454,9 @@
     "ast_empty": true
   },
   "src/bifocalgemma/config.py": {
-    "mtime": 1796262725.8412352,
-    "seen": 1796262851.2614744,
-    "ast_hash": "3d451eb573aeb8894a72e407c110478b",
+    "mtime": 1796575113.4482477,
+    "seen": 1796575539.5409026,
+    "ast_hash": "c79b637d4806626d5bd659bc3db12577",
     "semantic_hash": ""
   },
   "src/bifocalgemma/contracts.py": {
@@ -664,9 +664,9 @@
     "semantic_hash": ""
   },
   "src/bifocalgemma/models/memory_efficient.py": {
-    "mtime": 1796551960.3009195,
-    "seen": 1796552094.632766,
-    "ast_hash": "c79094f6b6d6dc1cf9300af11fd4c807",
+    "mtime": 1796575521.9987268,
+    "seen": 1796575539.5409026,
+    "ast_hash": "cf886a714532757892350adce822ab15",
     "semantic_hash": ""
   },
   "src/bifocalgemma/repository_study.py": {
@@ -718,15 +718,15 @@
     "semantic_hash": ""
   },
   "src/bifocalgemma/training/objectives.py": {
-    "mtime": 1796261211.1888764,
-    "seen": 1796262257.222127,
-    "ast_hash": "4c417a01502d1d088ee6677f3637477f",
+    "mtime": 1796575269.2253695,
+    "seen": 1796575539.5409026,
+    "ast_hash": "cd4c0eb5df582ae3df1144d5bc659a7a",
     "semantic_hash": ""
   },
   "src/bifocalgemma/training/offline_sft.py": {
-    "mtime": 1794437879.3808813,
-    "seen": 1794438986.0703342,
-    "ast_hash": "9d21b02f996faa5bb9b8ad34c6be015b",
+    "mtime": 1796575489.635864,
+    "seen": 1796575539.5409026,
+    "ast_hash": "ccdf930e42ee41600a1d5a68ecd102a7",
     "semantic_hash": ""
   },
   "src/bifocalgemma/training/optimizers.py": {
@@ -1499,9 +1499,9 @@
     "semantic_hash": ""
   },
   "src/bifocalgemma/modeling_bifocalgemma.py": {
-    "mtime": 1796551960.3009195,
-    "seen": 1796552094.632766,
-    "ast_hash": "647cc85f3d66522e20049c5570f1b820",
+    "mtime": 1796575270.4164164,
+    "seen": 1796575539.5409026,
+    "ast_hash": "1f3d2c9c10139a52aca4fde36f4dd3d7",
     "semantic_hash": ""
   },
   "src/bifocalgemma/training/fast_pipeline.py": {
@@ -1673,9 +1673,9 @@
     "semantic_hash": ""
   },
   "src/bifocalgemma/evaluation/benchmark.py": {
-    "mtime": 1795847523.0750449,
-    "seen": 1795848168.3647892,
-    "ast_hash": "d1a195c477dc79550805df449cdf0546",
+    "mtime": 1796575190.0547953,
+    "seen": 1796575539.5409026,
+    "ast_hash": "816a52391961125a1d864892d56f462d",
     "semantic_hash": ""
   },
   "src/bifocalgemma/models/bridge.py": {
@@ -1709,9 +1709,9 @@
     "semantic_hash": ""
   },
   "src/bifocalgemma/training/matrix.py": {
-    "mtime": 1796551116.4350133,
-    "seen": 1796552094.6333995,
-    "ast_hash": "4773abf99229ca616a7915ee8d425335",
+    "mtime": 1796575114.743299,
+    "seen": 1796575539.5409026,
+    "ast_hash": "a006cf11b88f0b2c66d90433b642646e",
     "semantic_hash": ""
   },
   "src/bifocalgemma/training/preflight.py": {
@@ -1865,9 +1865,9 @@
     "semantic_hash": ""
   },
   "tests/test_v4_eval_parity.py": {
-    "mtime": 1796261211.1941614,
-    "seen": 1796262257.222127,
-    "ast_hash": "62b01cd18419763b89f182f1b788a7ca",
+    "mtime": 1796575596.3822813,
+    "seen": 1796575642.5302258,
+    "ast_hash": "518ff918bbc08423b5caf9d44cf1dfab",
     "semantic_hash": ""
   },
   "tests/test_v4_optimizer_schedule.py": {

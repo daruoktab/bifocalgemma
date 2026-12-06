@@ -1292,6 +1292,119 @@ def configure_memory_efficient_training(model, policy=None):
     return copy.deepcopy(options)
 
 
+def _ordered_checkpoint_layer_indices(stack: Any) -> list[int]:
+    """Order layers so sliding-window layers uncheckpoint first and full-attention layers last."""
+    layers = getattr(stack, "layers", ())
+    cfg = getattr(stack, "config", None)
+    layer_types = getattr(cfg, "layer_types", None) if cfg is not None else None
+    sliding: list[int] = []
+    full: list[int] = []
+    for idx, layer in enumerate(layers):
+        is_full = (
+            layer_types[idx] == "full_attention"
+            if isinstance(layer_types, (list, tuple)) and idx < len(layer_types)
+            else getattr(getattr(layer, "self_attn", None), "sliding_window", None) is None
+        )
+        if is_full:
+            full.append(idx)
+        else:
+            sliding.append(idx)
+    return sliding + full
+
+
+def resolve_uncheckpointed_layer_token_budget(model: Any) -> int:
+    """Resolve dynamic layer-token activation budget for uncheckpointing layers on high-VRAM GPUs."""
+    if not getattr(model, "training", False) or not torch.is_grad_enabled():
+        return 0
+    explicit = getattr(model, "uncheckpointed_layer_tokens", None)
+    if explicit is not None:
+        return max(0, int(explicit))
+    param = next(model.parameters(), None)
+    if param is None or param.device.type != "cuda":
+        return 0
+    total_vram_gib = torch.cuda.get_device_properties(param.device).total_memory / (1024.0**3)
+    if total_vram_gib < 70.0:
+        return 0
+    params = list(model.parameters())
+    cached_key = (param.device.index, len(params))
+    cached = getattr(model, "_cached_gpu_weights_gib", None)
+    if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == cached_key:
+        weights_gib = float(cached[1])
+    else:
+        seen_ptrs: set[int] = set()
+        weight_bytes = 0
+        for p in params:
+            if p.device == param.device:
+                ptr = p.data_ptr()
+                if ptr not in seen_ptrs:
+                    seen_ptrs.add(ptr)
+                    weight_bytes += p.numel() * p.element_size()
+        weights_gib = weight_bytes / (1024.0**3)
+        object.__setattr__(model, "_cached_gpu_weights_gib", (cached_key, weights_gib))
+    budget = int(max(0.0, total_vram_gib - weights_gib - 32.22) * 4500.0)
+    if weights_gib >= 26.0 and total_vram_gib <= 98.0:
+        budget = min(budget, 155_000)
+    return budget
+
+
+@contextlib.contextmanager
+def dynamic_layer_checkpointing(
+    model: Any,
+    *,
+    enc_shape: tuple[int, ...] | torch.Size | None,
+    dec_shape: tuple[int, ...] | torch.Size | None,
+) -> Generator[None, None, None]:
+    """Uncheckpoint decoder (then encoder) sliding/full layers within a safe layer-token budget."""
+    if getattr(model, "_dynamic_ckpt_active", False):
+        yield
+        return
+    enc = getattr(model, "encoder", None)
+    dec = getattr(model, "decoder", None)
+    all_layers = [
+        layer
+        for stack in (enc, dec)
+        if stack is not None and hasattr(stack, "layers")
+        for layer in stack.layers
+    ]
+    if not all_layers or not any(
+        bool(getattr(layer, "gradient_checkpointing", False)) for layer in all_layers
+    ):
+        yield
+        return
+    budget = resolve_uncheckpointed_layer_token_budget(model)
+    if budget <= 0:
+        yield
+        return
+
+    saved_flags = [
+        (layer, bool(getattr(layer, "gradient_checkpointing", False))) for layer in all_layers
+    ]
+    dec_tokens = dec_shape[0] * dec_shape[1] if dec_shape is not None and len(dec_shape) >= 2 else 0
+    enc_tokens = enc_shape[0] * enc_shape[1] if enc_shape is not None and len(enc_shape) >= 2 else 0
+    rem = budget
+    if dec is not None and hasattr(dec, "layers") and len(dec.layers) > 0 and dec_tokens > 0:
+        dec_cost = max(1, dec_tokens)
+        n_dec_unckpt = min(len(dec.layers), rem // dec_cost)
+        dec_unckpt = set(_ordered_checkpoint_layer_indices(dec)[:n_dec_unckpt])
+        for idx, layer in enumerate(dec.layers):
+            layer.gradient_checkpointing = idx not in dec_unckpt
+        rem = max(0, rem - n_dec_unckpt * dec_cost)
+    if enc is not None and hasattr(enc, "layers") and len(enc.layers) > 0 and enc_tokens > 0:
+        enc_cost = max(1, enc_tokens)
+        n_enc_unckpt = min(len(enc.layers), rem // enc_cost)
+        enc_unckpt = set(_ordered_checkpoint_layer_indices(enc)[:n_enc_unckpt])
+        for idx, layer in enumerate(enc.layers):
+            layer.gradient_checkpointing = idx not in enc_unckpt
+
+    object.__setattr__(model, "_dynamic_ckpt_active", True)
+    try:
+        yield
+    finally:
+        for layer, flag in saved_flags:
+            layer.gradient_checkpointing = flag
+        object.__setattr__(model, "_dynamic_ckpt_active", False)
+
+
 def run_training_memory_preflight(
     model, examples, *, progress=None, batch_size=1, min_headroom_gib=0
 ):

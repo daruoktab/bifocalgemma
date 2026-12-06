@@ -41,7 +41,11 @@ from bifocalgemma.models.cross_attention import (
     precompute_decoder_cross_kv,
 )
 from bifocalgemma.models.inference_cache import InferenceCache
-from bifocalgemma.models.memory_efficient import TiledEncoderAttention, build_joint_visibility
+from bifocalgemma.models.memory_efficient import (
+    TiledEncoderAttention,
+    build_joint_visibility,
+    dynamic_layer_checkpointing,
+)
 from bifocalgemma.training.memory_probe import ProbeLoRALinear
 from bifocalgemma.training.objectives import (
     chunked_linear_cross_entropy,
@@ -578,22 +582,30 @@ class BifocalGemmaForCausalLM(BifocalGemmaPreTrainedModel):
         if input_ids is None:
             raise ValueError("input_ids or batch must be provided to forward().")
 
-        # Context encoding
-        if (
-            encoder_hidden_states is None
+        enc_shape = (
+            encoder_input_ids.shape
+            if encoder_hidden_states is None
             and encoder_input_ids is not None
             and self.encoder is not None
-        ):
-            encoder_hidden_states = self.encode_context(
-                encoder_input_ids, encoder_attention_mask=encoder_attention_mask
-            )
-
-        logits = self.decode_logits(
-            input_ids,
-            decoder_mask=attention_mask,
-            encoder_states=encoder_hidden_states,
-            encoder_mask=encoder_attention_mask,
+            else None
         )
+        with dynamic_layer_checkpointing(self, enc_shape=enc_shape, dec_shape=input_ids.shape):
+            # Context encoding
+            if (
+                encoder_hidden_states is None
+                and encoder_input_ids is not None
+                and self.encoder is not None
+            ):
+                encoder_hidden_states = self.encode_context(
+                    encoder_input_ids, encoder_attention_mask=encoder_attention_mask
+                )
+
+            logits = self.decode_logits(
+                input_ids,
+                decoder_mask=attention_mask,
+                encoder_states=encoder_hidden_states,
+                encoder_mask=encoder_attention_mask,
+            )
 
         loss = None
         if labels is not None:
@@ -1747,30 +1759,35 @@ class NativeTinyModel(nn.Module):
     def forward(
         self, batch: Seq2SeqBatch, *, return_logits=True
     ) -> ModelOutput:  # nn.Module.forward is annotated Callable.
-        if self.encoder is None:
-            if batch.encoder_input_ids.shape[1] != 0:
-                raise ValueError("Baseline requires an empty encoder sequence.")
-            hidden, mask = None, None
-        else:
-            hidden = self.encode_context(batch.encoder_input_ids, batch.encoder_attention_mask)
-            mask = batch.encoder_attention_mask
-        if not return_logits and self.loss_chunk_size is not None:
-            decoder_hidden = self._decode_hidden(
+        with dynamic_layer_checkpointing(
+            self,
+            enc_shape=batch.encoder_input_ids.shape if self.encoder is not None else None,
+            dec_shape=batch.decoder_input_ids.shape,
+        ):
+            if self.encoder is None:
+                if batch.encoder_input_ids.shape[1] != 0:
+                    raise ValueError("Baseline requires an empty encoder sequence.")
+                hidden, mask = None, None
+            else:
+                hidden = self.encode_context(batch.encoder_input_ids, batch.encoder_attention_mask)
+                mask = batch.encoder_attention_mask
+            if not return_logits and self.loss_chunk_size is not None:
+                decoder_hidden = self._decode_hidden(
+                    batch.decoder_input_ids, batch.decoder_attention_mask, hidden, mask
+                )
+                if self._stage_callback is not None:
+                    self._stage_callback({"stage": "loss_forward"})
+                loss = chunked_linear_cross_entropy(
+                    decoder_hidden,
+                    self.lm_head.weight,
+                    batch.labels,
+                    chunk_size=self.loss_chunk_size,
+                    softcap=self.decoder.config.final_logit_softcapping,
+                )
+                return ModelOutput(None, loss)
+            logits = self.decode_logits(
                 batch.decoder_input_ids, batch.decoder_attention_mask, hidden, mask
             )
-            if self._stage_callback is not None:
-                self._stage_callback({"stage": "loss_forward"})
-            loss = chunked_linear_cross_entropy(
-                decoder_hidden,
-                self.lm_head.weight,
-                batch.labels,
-                chunk_size=self.loss_chunk_size,
-                softcap=self.decoder.config.final_logit_softcapping,
-            )
-            return ModelOutput(None, loss)
-        logits = self.decode_logits(
-            batch.decoder_input_ids, batch.decoder_attention_mask, hidden, mask
-        )
         return ModelOutput(logits, patch_cross_entropy(logits, batch.labels))
 
     def forward_loss(self, batch: Seq2SeqBatch) -> ModelOutput:
