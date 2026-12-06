@@ -433,6 +433,26 @@ def pack_window_microbatches(
     return item_groups, record_groups
 
 
+def _all_grads_finite(grads: list[torch.Tensor]) -> bool:
+    """Check gradient finiteness across all trainable tensors with minimal CUDA host syncs."""
+    if not grads:
+        return True
+    cuda_buckets: dict[tuple[torch.device, torch.dtype], list[torch.Tensor]] = {}
+    cpu_grads: list[torch.Tensor] = []
+    for g in grads:
+        if g.is_cuda and not g.is_sparse:
+            cuda_buckets.setdefault((g.device, g.dtype), []).append(g.detach())
+        else:
+            cpu_grads.append(g)
+    for bucket in cuda_buckets.values():
+        norms = torch._foreach_norm(bucket)
+        if not bool(torch.isfinite(torch.stack(norms)).all()):
+            checks = [torch.isfinite(grad).all() for grad in bucket]
+            if not bool(torch.stack(checks).all()):
+                return False
+    return all(bool(torch.isfinite(g).all()) for g in cpu_grads)
+
+
 def _split_microbatch_groups(
     item_groups: list[list[Any]],
     record_groups: list[list[Any]],
@@ -751,7 +771,7 @@ def run_matrix_stage(
             else:
                 raise RuntimeError(f"Missing or nonfinite gradients at step {global_step}.")
         else:
-            if not all(bool(torch.isfinite(g).all()) for g in grads):
+            if not _all_grads_finite(grads):
                 raise RuntimeError(f"Missing or nonfinite gradients at step {global_step}.")
             grad_norm, group_grad_norms = clip_optimizer_group_grads(
                 optimizer, default_clip_norm=clip_norm

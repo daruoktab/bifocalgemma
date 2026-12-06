@@ -668,8 +668,9 @@ def test_gate_init_tanh_resolution_dynamic_and_v4_fallback(monkeypatch: pytest.M
 def test_head_dim_512_routes_training_to_tiled_recompute_and_keeps_eval_and_256_on_sdpa(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """head_dim > 256 in training must route to _TiledAttention (no O(N^2) Math SDPA tile retention),
-    while eval (no_grad) and head_dim <= 256 keep the SDPA fast path.
+    """Non-CUDA head_dim > 256 training routes to _TiledAttention (no O(N^2) Math SDPA),
+    eval and head_dim <= 256 keep SDPA, and enable_memory_efficient_training preserves 'sdpa'
+    on head_dim=512 layers so CUDA uses fused O(N) Efficient/cuDNN kernels.
     """
     import bifocalgemma.models.memory_efficient as mem_mod
 
@@ -770,19 +771,19 @@ def test_head_dim_512_routes_training_to_tiled_recompute_and_keeps_eval_and_256_
         for g in torch.autograd.grad((out256 + out256_cross).square().sum(), (q256, k256, v256))
     )
 
-    # 4. BifocalGemmaForCausalLM.enable_memory_efficient_training routes head_dim > 256 safely
+    # 4. BifocalGemmaForCausalLM.enable_memory_efficient_training preserves 'sdpa' on head_dim=512
+    #    so CUDA runs fused O(N) Efficient/cuDNN SDPA (and non-CUDA training safely falls back to _TiledAttention)
     cfg = BifocalGemmaConfig(encoder_size="E2B", decoder_size="E2B", tiny=True)
     model = BifocalGemmaForCausalLM(cfg)
     assert model.encoder is not None
-    # Simulate a full-attention layer with head_dim=512 alongside sliding layers with head_dim <= 256
     full_layer_enc = cast(Any, model.encoder).layers[4].self_attn
     full_layer_dec = cast(Any, model.decoder).layers[4].self_attn
     slide_layer_enc = cast(Any, model.encoder).layers[0].self_attn
     object.__setattr__(full_layer_enc, "head_dim", 512)
     object.__setattr__(full_layer_dec, "head_dim", 512)
     model.enable_memory_efficient_training(gradient_checkpointing=False, attention_backend="sdpa")
-    assert cast(Any, model.encoder).layers[4].self_attn.attention_backend == "tiled_eager_fp32"
-    assert cast(Any, model.decoder).layers[4].self_attn.attention_backend == "tiled_eager_fp32"
+    assert cast(Any, model.encoder).layers[4].self_attn.attention_backend == "sdpa"
+    assert cast(Any, model.decoder).layers[4].self_attn.attention_backend == "sdpa"
     assert slide_layer_enc.attention_backend == "sdpa"
 
 
@@ -962,3 +963,456 @@ def test_kv_sliced_tiled_and_sdpa_attention_exact_forward_backward_parity(
     torch.testing.assert_close(q_s.grad, q_ref.grad, atol=1e-5, rtol=1e-5)
     torch.testing.assert_close(k_s.grad, k_ref.grad, atol=1e-5, rtol=1e-5)
     torch.testing.assert_close(v_s.grad, v_ref.grad, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_cuda_fused_sdpa_head_dim_512_forward_backward_parity_and_no_math_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """On CUDA, head_dim=512 BF16 training uses fused SDPA (never Math) and matches _TiledAttention,
+    with clean fallback to _TiledAttention if fused backends are unavailable.
+    """
+    import bifocalgemma.models.memory_efficient as mem_mod
+
+    device = torch.device("cuda")
+    dtype = torch.bfloat16
+    scale512 = 512**-0.5
+
+    def _bhld(b: int, seq_len: int, h: int, d: int, seed: int) -> torch.Tensor:
+        g = torch.Generator(device="cpu").manual_seed(seed)
+        base = torch.randn((b, seq_len, h, d), generator=g, dtype=dtype).to(device)
+        return base.transpose(1, 2).detach().requires_grad_(True)
+
+    valid_unpadded = torch.ones(2, 64, device=device, dtype=torch.bool)
+    valid_padded = torch.ones(2, 64, device=device, dtype=torch.bool)
+    valid_padded[0, :5] = False
+    valid_padded[1, :] = False  # wholly masked row
+    grad_out = torch.randn((2, 64, 4, 512), device=device, dtype=dtype).transpose(1, 2)
+
+    cases: list[tuple[str, dict[str, Any] | None, torch.Tensor | None]] = [
+        ("unpadded_bi", {"valid": valid_unpadded, "bidirectional": True}, None),
+        ("padded_bi", {"valid": valid_padded, "bidirectional": True}, None),
+        ("unpadded_causal", {"valid": valid_unpadded, "bidirectional": False}, None),
+        ("cross_unpadded", None, valid_unpadded),
+        ("cross_padded", None, valid_padded),
+    ]
+
+    orig_sdpa = torch.nn.functional.scaled_dot_product_attention
+    orig_tiled_apply = mem_mod._TiledAttention.apply
+    sdpa_calls = 0
+    tiled_calls = 0
+
+    def spy_sdpa(*args: Any, **kwargs: Any) -> torch.Tensor:
+        nonlocal sdpa_calls
+        sdpa_calls += 1
+        return orig_sdpa(*args, **kwargs)
+
+    def spy_tiled_apply(*args: Any, **kwargs: Any) -> Any:
+        nonlocal tiled_calls
+        tiled_calls += 1
+        return orig_tiled_apply(*args, **kwargs)
+
+    monkeypatch.setattr(torch.nn.functional, "scaled_dot_product_attention", spy_sdpa)
+    monkeypatch.setattr(mem_mod._TiledAttention, "apply", staticmethod(spy_tiled_apply))
+
+    for idx, (name, mask_dict, enc_valid) in enumerate(cases):
+        q_sdpa = _bhld(2, 64, 4, 512, 100 + idx)
+        k_sdpa = _bhld(2, 64, 2, 512, 200 + idx)
+        v_sdpa = _bhld(2, 64, 2, 512, 300 + idx)
+
+        q_ref = q_sdpa.detach().clone().requires_grad_(True)
+        k_ref = k_sdpa.detach().clone().requires_grad_(True)
+        v_ref = v_sdpa.detach().clone().requires_grad_(True)
+
+        sdpa_calls = tiled_calls = 0
+        if enc_valid is None:
+            out_sdpa = sdpa_attention(
+                q_sdpa, k_sdpa, v_sdpa, chunk_size=16, scaling=scale512, attention_mask=mask_dict
+            )
+            assert sdpa_calls == 1, f"{name} should use single-shot fused SDPA"
+            assert tiled_calls == 0, f"{name} should not fall back to _TiledAttention"
+            out_ref = tiled_attention(
+                q_ref,
+                k_ref,
+                v_ref,
+                chunk_size=16,
+                scaling=scale512,
+                attention_mask=mask_dict,
+                backend="tiled_eager_fp32",
+            )
+        else:
+            q_valid = valid_padded if name == "cross_padded" else valid_unpadded
+            out_sdpa = sdpa_cross_attention(
+                q_sdpa,
+                k_sdpa,
+                v_sdpa,
+                enc_valid,
+                q_valid,
+                scale512,
+                chunk_size=16,
+                use_sdpa=True,
+            )
+            assert sdpa_calls == 1, f"{name} should use single-shot fused SDPA"
+            assert tiled_calls == 0, f"{name} should not fall back to _TiledAttention"
+            out_ref = tiled_attention(
+                q_ref,
+                k_ref,
+                v_ref,
+                chunk_size=16,
+                scaling=scale512,
+                attention_mask={
+                    "cross": True,
+                    "encoder_valid": enc_valid,
+                    "query_valid": q_valid,
+                },
+                backend="tiled_eager_fp32",
+            )
+
+        grads_sdpa = torch.autograd.grad((out_sdpa * grad_out).sum(), (q_sdpa, k_sdpa, v_sdpa))
+        grads_ref = torch.autograd.grad((out_ref * grad_out).sum(), (q_ref, k_ref, v_ref))
+        assert torch.isfinite(out_sdpa).all()
+        assert all(torch.isfinite(g).all() for g in grads_sdpa)
+        if name in {"padded_bi", "cross_padded"}:
+            assert torch.all(out_sdpa[1] == 0.0)
+
+        torch.testing.assert_close(out_sdpa, out_ref, atol=2e-2, rtol=2e-2)
+        for g_s, g_r in zip(grads_sdpa, grads_ref, strict=True):
+            torch.testing.assert_close(g_s, g_r, atol=3e-2, rtol=3e-2)
+
+    # Verify strict no-Math guard: when fused backends return empty, routes cleanly to _TiledAttention
+    monkeypatch.setattr(mem_mod, "_fused_sdpa_backends", lambda _max_dim: [])
+    q_fb = _bhld(2, 32, 4, 512, 401)
+    k_fb = _bhld(2, 32, 2, 512, 402)
+    v_fb = _bhld(2, 32, 2, 512, 403)
+    sdpa_calls = tiled_calls = 0
+    out_fb = sdpa_attention(
+        q_fb,
+        k_fb,
+        v_fb,
+        chunk_size=16,
+        scaling=scale512,
+        attention_mask={"valid": valid_unpadded[:, :32], "bidirectional": True},
+    )
+    out_fb_cross = sdpa_cross_attention(
+        q_fb,
+        k_fb,
+        v_fb,
+        valid_unpadded[:, :32],
+        valid_unpadded[:, :32],
+        scale512,
+        chunk_size=16,
+        use_sdpa=True,
+    )
+    assert sdpa_calls == 0
+    assert tiled_calls == 2
+    assert torch.isfinite(out_fb).all() and torch.isfinite(out_fb_cross).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_cuda_unpadded_flash_attention_fast_paths_pass_none_mask(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Unpadded cross-attention, bidirectional self-attention, and short sliding-window paths
+    on head_dim=256 CUDA BF16 must pass attn_mask=None so FLASH_ATTENTION executes directly.
+    """
+    device = torch.device("cuda")
+    dtype = torch.bfloat16
+    scale256 = 256**-0.5
+
+    recorded_kwargs: list[dict[str, Any]] = []
+    orig_sdpa = torch.nn.functional.scaled_dot_product_attention
+
+    def spy_sdpa(*args: Any, **kwargs: Any) -> torch.Tensor:
+        recorded_kwargs.append(dict(kwargs))
+        return orig_sdpa(*args, **kwargs)
+
+    monkeypatch.setattr(torch.nn.functional, "scaled_dot_product_attention", spy_sdpa)
+
+    q = (
+        torch.randn((2, 128, 4, 256), device=device, dtype=dtype)
+        .transpose(1, 2)
+        .requires_grad_(True)
+    )
+    k = (
+        torch.randn((2, 128, 2, 256), device=device, dtype=dtype)
+        .transpose(1, 2)
+        .requires_grad_(True)
+    )
+    v = (
+        torch.randn((2, 128, 2, 256), device=device, dtype=dtype)
+        .transpose(1, 2)
+        .requires_grad_(True)
+    )
+    valid = torch.ones((2, 128), device=device, dtype=torch.bool)
+    grad_out = torch.randn((2, 128, 4, 256), device=device, dtype=dtype).transpose(1, 2)
+
+    # 1. Unpadded cross-attention -> attn_mask=None
+    recorded_kwargs.clear()
+    out_cross = sdpa_cross_attention(q, k, v, valid, valid, scale256, chunk_size=32, use_sdpa=True)
+    ref_cross = tiled_attention(
+        q,
+        k,
+        v,
+        chunk_size=32,
+        scaling=scale256,
+        attention_mask={"cross": True, "encoder_valid": valid, "query_valid": valid},
+        backend="tiled_eager_fp32",
+    )
+    assert len(recorded_kwargs) == 1
+    assert recorded_kwargs[0].get("attn_mask") is None
+    torch.testing.assert_close(out_cross, ref_cross, atol=2e-2, rtol=2e-2)
+
+    # 2. Unpadded bidirectional self-attention (window=None) -> attn_mask=None
+    recorded_kwargs.clear()
+    out_bi = sdpa_attention(
+        q,
+        k,
+        v,
+        chunk_size=32,
+        scaling=scale256,
+        attention_mask={"valid": valid, "bidirectional": True},
+        window=None,
+    )
+    assert len(recorded_kwargs) == 1
+    assert recorded_kwargs[0].get("attn_mask") is None
+    assert torch.isfinite(out_bi).all()
+
+    # 3. Unpadded short sliding window (q_len=128 <= window=512), both causal and bidirectional
+    for bidirectional in (False, True):
+        recorded_kwargs.clear()
+        q_s = q.detach().clone().requires_grad_(True)
+        k_s = k.detach().clone().requires_grad_(True)
+        v_s = v.detach().clone().requires_grad_(True)
+        q_r = q.detach().clone().requires_grad_(True)
+        k_r = k.detach().clone().requires_grad_(True)
+        v_r = v.detach().clone().requires_grad_(True)
+
+        mask_dict = {"valid": valid, "bidirectional": bidirectional}
+        out_sw = sdpa_attention(
+            q_s, k_s, v_s, chunk_size=32, scaling=scale256, attention_mask=mask_dict, window=512
+        )
+        out_ref = tiled_attention(
+            q_r,
+            k_r,
+            v_r,
+            chunk_size=32,
+            scaling=scale256,
+            attention_mask=mask_dict,
+            window=512,
+            backend="tiled_eager_fp32",
+        )
+        assert len(recorded_kwargs) == 1
+        assert recorded_kwargs[0].get("attn_mask") is None
+        assert recorded_kwargs[0].get("is_causal") is (not bidirectional)
+        torch.testing.assert_close(out_sw, out_ref, atol=2e-2, rtol=2e-2)
+
+        grads_sw = torch.autograd.grad((out_sw * grad_out).sum(), (q_s, k_s, v_s))
+        grads_ref = torch.autograd.grad((out_ref * grad_out).sum(), (q_r, k_r, v_r))
+        for g_s, g_r in zip(grads_sw, grads_ref, strict=True):
+            torch.testing.assert_close(g_s, g_r, atol=3e-2, rtol=3e-2)
+
+
+def test_cross_kv_precompute_and_probe_lora_bf16_fast_exit_parity(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """precompute_decoder_cross_kv eliminates checkpointed backward _project_cross_kv recompute
+    with exact gradient parity, and ProbeLoRALinear fast-exits when scaling==0 while keeping FP32 master weights.
+    """
+    import copy
+
+    import bifocalgemma.models.cross_attention as cross_mod
+    from bifocalgemma.models.cross_attention import _owns_cross_kv, precompute_decoder_cross_kv
+    from bifocalgemma.training.memory_probe import ProbeLoRALinear
+
+    # 1. ProbeLoRALinear scaling==0 fast-exit & BF16 compute with FP32 master weights
+    base = torch.nn.Linear(16, 12, bias=False).to(torch.bfloat16)
+    lora = ProbeLoRALinear(base, rank=4, dropout=0.1)
+    assert lora.lora_A.dtype == torch.float32 and lora.lora_B.dtype == torch.float32
+    with torch.no_grad():
+        lora.lora_B.normal_(std=0.05)
+    x_bf16 = torch.randn(2, 5, 16, dtype=torch.bfloat16, requires_grad=True)
+
+    lora.train()
+    lora.scaling = 0.0
+    lora.lora_A.requires_grad_(False)
+    lora.lora_B.requires_grad_(False)
+    out_zero = lora(x_bf16)
+    torch.testing.assert_close(out_zero, base(x_bf16), atol=0.0, rtol=0.0)
+
+    lora.scaling = 2.0
+    lora.dropout = 0.0
+    lora.lora_A.requires_grad_(True)
+    lora.lora_B.requires_grad_(True)
+    out_active = lora(x_bf16)
+    assert out_active.dtype == torch.bfloat16
+    out_active.float().square().sum().backward()
+    assert lora.lora_A.grad is not None and lora.lora_A.grad.dtype == torch.float32
+    assert lora.lora_B.grad is not None and lora.lora_B.grad.dtype == torch.float32
+
+    # 2. precompute_decoder_cross_kv under gradient_checkpointing=True avoids backward recompute
+    torch.manual_seed(73)
+    cfg = BifocalGemmaConfig(encoder_size="E2B", decoder_size="E2B", tiny=True)
+    model_pre = BifocalGemmaForCausalLM(cfg)
+    model_pre.enable_memory_efficient_training(
+        query_chunk_size=16,
+        loss_chunk_size=16,
+        gradient_checkpointing=True,
+        attention_backend="sdpa",
+    )
+    model_pre.train()
+    model_ref = copy.deepcopy(model_pre)
+
+    owner_count = sum(
+        1 for layer in cast(Any, model_pre.decoder).layers if _owns_cross_kv(layer.self_attn)
+    )
+    assert owner_count > 0
+
+    enc_ids = torch.randint(5, 80, (2, 12))
+    enc_mask = torch.ones_like(enc_ids, dtype=torch.bool)
+    enc_mask[0, :3] = False
+    dec_ids = torch.randint(5, 80, (2, 9))
+    dec_mask = torch.ones_like(dec_ids, dtype=torch.bool)
+    dec_mask[0, :2] = False
+    labels = dec_ids.clone()
+    labels[:, :3] = -100
+
+    proj_calls = 0
+    orig_proj = cross_mod._project_cross_kv
+
+    def spy_proj(*args: Any, **kwargs: Any) -> tuple[torch.Tensor, torch.Tensor]:
+        nonlocal proj_calls
+        proj_calls += 1
+        return orig_proj(*args, **kwargs)
+
+    monkeypatch.setattr(cross_mod, "_project_cross_kv", spy_proj)
+
+    # With precompute_decoder_cross_kv active: _project_cross_kv runs ONLY once per owner (not 2x)
+    proj_calls = 0
+    out_pre = model_pre(
+        input_ids=dec_ids,
+        attention_mask=dec_mask,
+        encoder_input_ids=enc_ids,
+        encoder_attention_mask=enc_mask,
+        labels=labels,
+        shift_labels=False,
+    )
+    assert out_pre.loss is not None
+    out_pre.loss.backward()
+    assert proj_calls == owner_count
+
+    # Without precompute_decoder_cross_kv: _project_cross_kv recomputes in backward (2x owner_count)
+    import bifocalgemma.modeling_bifocalgemma as mod_bg
+
+    monkeypatch.setattr(mod_bg, "precompute_decoder_cross_kv", lambda *_a, **_kw: None)
+    assert precompute_decoder_cross_kv(None, None) is None
+    proj_calls = 0
+    out_ref = model_ref(
+        input_ids=dec_ids,
+        attention_mask=dec_mask,
+        encoder_input_ids=enc_ids,
+        encoder_attention_mask=enc_mask,
+        labels=labels,
+        shift_labels=False,
+    )
+    assert out_ref.loss is not None
+    out_ref.loss.backward()
+    assert proj_calls == 2 * owner_count
+
+    torch.testing.assert_close(out_pre.loss, out_ref.loss, atol=1e-6, rtol=1e-6)
+    ref_params = dict(model_ref.named_parameters())
+    for name, param in model_pre.named_parameters():
+        if param.grad is not None:
+            ref_grad = ref_params[name].grad
+            assert ref_grad is not None
+            torch.testing.assert_close(param.grad, ref_grad, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_cuda_sm120_sdpa_routes_padded_and_sliding_to_shared_flex_attention(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """When _cuda_supports_sm120_flex is active, SDPA routes padded/long-sliding/D=512 attention
+    through compiled FlexAttention with shared per-microbatch BlockMask while keeping unpadded
+    D<=256 on FLASH_ATTENTION (attn_mask=None).
+    """
+    import importlib.util
+
+    if importlib.util.find_spec("triton") is None:
+        pytest.skip("Triton required for FlexAttention")
+
+    import bifocalgemma.models.flex_attention as flex_mod
+    import bifocalgemma.models.memory_efficient as mem_mod
+
+    monkeypatch.setattr(mem_mod, "_cuda_supports_sm120_flex", lambda _dev: True)
+
+    flex_calls = 0
+    orig_fused = flex_mod.fused_attention
+
+    def spy_fused(*args: Any, **kwargs: Any) -> torch.Tensor:
+        nonlocal flex_calls
+        flex_calls += 1
+        return orig_fused(*args, **kwargs)
+
+    monkeypatch.setattr(flex_mod, "fused_attention", spy_fused)
+
+    device = torch.device("cuda")
+    dtype = torch.bfloat16
+    cache = flex_mod.FlexBlockMaskCache()
+
+    # 1. Unpadded D=256 short window -> stays on FLASH_ATTENTION (0 flex calls)
+    q_unpad = torch.randn(2, 4, 64, 256, device=device, dtype=dtype, requires_grad=True)
+    k_unpad = torch.randn(2, 2, 64, 256, device=device, dtype=dtype, requires_grad=True)
+    v_unpad = torch.randn(2, 2, 64, 256, device=device, dtype=dtype, requires_grad=True)
+    valid_all = torch.ones((2, 64), device=device, dtype=torch.bool)
+    flex_calls = 0
+    out_flash = sdpa_attention(
+        q_unpad,
+        k_unpad,
+        v_unpad,
+        chunk_size=32,
+        scaling=256**-0.5,
+        attention_mask={"valid": valid_all, "bidirectional": True, "all_valid": True},
+        window=512,
+        flex_mask_cache=cache,
+    )
+    assert flex_calls == 0
+    assert torch.isfinite(out_flash).all()
+
+    # 2. Padded D=256 sliding + padded cross -> routes to FlexAttention and reuses shared BlockMask
+    valid_pad = torch.ones((2, 64), device=device, dtype=torch.bool)
+    valid_pad[0, :6] = False
+    enc_pad = torch.ones((2, 96), device=device, dtype=torch.bool)
+    enc_pad[0, :9] = False
+    k_cross = torch.randn(2, 2, 96, 256, device=device, dtype=dtype, requires_grad=True)
+    v_cross = torch.randn(2, 2, 96, 256, device=device, dtype=dtype, requires_grad=True)
+
+    flex_calls = 0
+    for _ in range(3):
+        out_s = sdpa_attention(
+            q_unpad,
+            k_unpad,
+            v_unpad,
+            chunk_size=32,
+            scaling=256**-0.5,
+            attention_mask={"valid": valid_pad, "bidirectional": True, "all_valid": False},
+            window=32,
+            flex_mask_cache=cache,
+        )
+        out_c = sdpa_cross_attention(
+            q_unpad,
+            k_cross,
+            v_cross,
+            enc_pad,
+            valid_pad,
+            256**-0.5,
+            chunk_size=32,
+            use_sdpa=True,
+            enc_all_valid=False,
+            query_all_valid=False,
+            flex_mask_cache=cache,
+        )
+    assert flex_calls == 6
+    # 3 layers x (1 sliding + 1 cross) must share exactly 2 cached BlockMasks total
+    assert len(cache) == 2
+    (out_s.sum() + out_c.sum()).backward()
+    assert q_unpad.grad is not None and bool(torch.isfinite(q_unpad.grad).all())

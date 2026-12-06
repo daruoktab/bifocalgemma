@@ -18,6 +18,7 @@ from bifocalgemma.modeling_bifocalgemma import NativeTinyModel
 from bifocalgemma.models.cross_attention import configure_full_rank_cross_attention
 from bifocalgemma.models.memory_efficient import configure_memory_efficient_training
 from bifocalgemma.training.matrix import (
+    _all_grads_finite,
     _build_schedule_for_epochs,
     resolve_training_contract,
     run_matrix_stage,
@@ -51,6 +52,24 @@ from bifocalgemma.training.stage import (
     clip_optimizer_group_grads,
     configure_matrix_stage,
 )
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"),
+        ),
+    ],
+)
+def test_gradient_finiteness_checks_values_not_norm_overflow(device):
+    finite = torch.full((8,), 60000.0, dtype=torch.float16, device=device)
+    assert _all_grads_finite([])
+    assert _all_grads_finite([finite, torch.ones(2, device=device)])
+    assert not _all_grads_finite([finite, torch.tensor([float("nan")], device=device)])
+    assert not _all_grads_finite([torch.tensor([float("inf")], device=device)])
 
 
 def _tiny_model(

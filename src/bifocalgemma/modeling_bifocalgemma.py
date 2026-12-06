@@ -38,6 +38,7 @@ from bifocalgemma.models.checkpoint_transfer import transfer_text_checkpoint
 from bifocalgemma.models.cross_attention import (
     FullCrossCachedAttention,
     configure_full_rank_cross_attention,
+    precompute_decoder_cross_kv,
 )
 from bifocalgemma.models.inference_cache import InferenceCache
 from bifocalgemma.models.memory_efficient import TiledEncoderAttention, build_joint_visibility
@@ -205,9 +206,7 @@ class BifocalGemmaForCausalLM(BifocalGemmaPreTrainedModel):
 
     @staticmethod
     def _resolve_layer_attention_backend(attn: Any, attention_backend: str) -> str:
-        """Route head_dim > 256 layers away from Math SDPA during training (auto-upgrades to SDPA in eval)."""
-        if attention_backend == "sdpa" and int(getattr(attn, "head_dim", 0) or 0) > 256:
-            return "tiled_eager_fp32"
+        """Return configured attention backend; SDPA now enforces fused O(N) CUDA kernels even for head_dim > 256."""
         return attention_backend
 
     def _configure_structured_self_attention(
@@ -410,11 +409,18 @@ class BifocalGemmaForCausalLM(BifocalGemmaPreTrainedModel):
             eff_mask = torch.ones(input_ids.shape, dtype=torch.bool, device=input_ids.device)
         else:
             eff_mask = eff_mask.bool().to(input_ids.device)
-        if input_ids.shape[1] == 0 or not bool(eff_mask.any()):
+        if input_ids.shape[1] == 0:
             return self.decoder.embed_tokens.weight.new_zeros(
                 (input_ids.shape[0], input_ids.shape[1], self.decoder.config.hidden_size),
                 device=input_ids.device,
             )
+        valid_count = int(eff_mask.sum().item())
+        if valid_count == 0:
+            return self.decoder.embed_tokens.weight.new_zeros(
+                (input_ids.shape[0], input_ids.shape[1], self.decoder.config.hidden_size),
+                device=input_ids.device,
+            )
+        self_all_valid = valid_count == eff_mask.numel()
         pos_ids = self._positions(eff_mask)
         use_dict_mask = all(
             getattr(layer.self_attn, "structured_masks", False)
@@ -428,6 +434,8 @@ class BifocalGemmaForCausalLM(BifocalGemmaPreTrainedModel):
             input_ids=input_ids,
             attention_mask=enc_attn_mask,
             self_valid=eff_mask,
+            self_all_valid=self_all_valid,
+            flex_mask_cache={} if eff_mask.is_cuda else None,
             position_ids=pos_ids,
             use_cache=False,
         )
@@ -461,6 +469,7 @@ class BifocalGemmaForCausalLM(BifocalGemmaPreTrainedModel):
             decoder_attention_mask = decoder_attention_mask.bool().to(decoder_input_ids.device)
 
         kwargs: dict[str, Any] = {}
+        dec_all_valid: bool
         if self.encoder is not None:
             if encoder_states is None:
                 encoder_states = self.decoder.embed_tokens.weight.new_empty(
@@ -475,11 +484,25 @@ class BifocalGemmaForCausalLM(BifocalGemmaPreTrainedModel):
                 )
             else:
                 encoder_mask = encoder_mask.bool().to(decoder_input_ids.device)
+            if encoder_mask.numel() > 0 and decoder_attention_mask.numel() > 0:
+                both_valid = torch.stack(
+                    (decoder_attention_mask.all(), encoder_mask.all())
+                ).tolist()
+                dec_all_valid = bool(both_valid[0])
+                enc_all_valid = bool(both_valid[1])
+            else:
+                dec_all_valid = bool(decoder_attention_mask.all())
+                enc_all_valid = True
             kwargs = dict(
                 encoder_hidden_states=encoder_states,
                 encoder_valid=encoder_mask,
                 decoder_valid=decoder_attention_mask,
+                dec_all_valid=dec_all_valid,
+                enc_all_valid=enc_all_valid,
+                precomputed_cross_kv=precompute_decoder_cross_kv(self.decoder, encoder_states),
             )
+        else:
+            dec_all_valid = bool(decoder_attention_mask.all())
 
         pos_ids = self._positions(decoder_attention_mask)
         use_dict_mask = all(
@@ -496,6 +519,8 @@ class BifocalGemmaForCausalLM(BifocalGemmaPreTrainedModel):
             input_ids=decoder_input_ids,
             attention_mask=dec_attn_mask,
             self_valid=decoder_attention_mask,
+            self_all_valid=dec_all_valid,
+            flex_mask_cache={} if decoder_attention_mask.is_cuda else None,
             position_ids=pos_ids,
             use_cache=False,
             **kwargs,
@@ -1597,11 +1622,18 @@ class NativeTinyModel(nn.Module):
             if attention_mask is None
             else attention_mask.bool().to(input_ids.device)
         )
-        if input_ids.shape[1] == 0 or not bool(eff_mask.any()):
+        if input_ids.shape[1] == 0:
             return self.decoder.embed_tokens.weight.new_zeros(
                 (input_ids.shape[0], input_ids.shape[1], self.decoder.config.hidden_size),
                 device=input_ids.device,
             )
+        valid_count = int(eff_mask.sum().item())
+        if valid_count == 0:
+            return self.decoder.embed_tokens.weight.new_zeros(
+                (input_ids.shape[0], input_ids.shape[1], self.decoder.config.hidden_size),
+                device=input_ids.device,
+            )
+        self_all_valid = valid_count == eff_mask.numel()
         if self._stage_callback is not None:
             self._stage_callback({"stage": "encoder_forward"})
         hidden = self.encoder(
@@ -1614,6 +1646,8 @@ class NativeTinyModel(nn.Module):
                 else attention_mask
             ),
             self_valid=eff_mask,
+            self_all_valid=self_all_valid,
+            flex_mask_cache={} if eff_mask.is_cuda else None,
             position_ids=self._positions(eff_mask),
             use_cache=False,
         ).last_hidden_state
@@ -1629,22 +1663,42 @@ class NativeTinyModel(nn.Module):
         *,
         last_token_only=False,
     ):
+        dec_mask_bool = (
+            decoder_mask if decoder_mask.dtype == torch.bool else decoder_mask.to(dtype=torch.bool)
+        )
         kwargs = {}
         if self.encoder is not None:
             if encoder_states is None:
                 encoder_states = self.decoder.embed_tokens.weight.new_empty(
                     input_ids.shape[0], 0, self.decoder.config.hidden_size
                 )
-                encoder_mask = decoder_mask.new_zeros((input_ids.shape[0], 0))
+                encoder_mask = dec_mask_bool.new_zeros((input_ids.shape[0], 0))
             if encoder_mask is None or encoder_mask.shape != encoder_states.shape[:2]:
                 raise ValueError("Encoder mask must match encoder states.")
+            enc_mask_bool = (
+                encoder_mask
+                if encoder_mask.dtype == torch.bool
+                else encoder_mask.to(dtype=torch.bool)
+            )
+            if enc_mask_bool.numel() > 0 and dec_mask_bool.numel() > 0:
+                both_valid = torch.stack((dec_mask_bool.all(), enc_mask_bool.all())).tolist()
+                dec_all_valid = bool(both_valid[0])
+                enc_all_valid = bool(both_valid[1])
+            else:
+                dec_all_valid = bool(dec_mask_bool.all())
+                enc_all_valid = True
             kwargs = dict(
                 encoder_hidden_states=encoder_states,
                 encoder_valid=encoder_mask,
                 decoder_valid=decoder_mask,
+                dec_all_valid=dec_all_valid,
+                enc_all_valid=enc_all_valid,
+                precomputed_cross_kv=precompute_decoder_cross_kv(self.decoder, encoder_states),
             )
         elif encoder_states is not None or encoder_mask is not None:
             raise ValueError("Decoder-only baseline cannot receive encoder states.")
+        else:
+            dec_all_valid = bool(dec_mask_bool.all())
         if self._stage_callback is not None:
             self._stage_callback({"stage": "decoder_forward"})
         hidden = self.decoder(
@@ -1657,6 +1711,8 @@ class NativeTinyModel(nn.Module):
                 else decoder_mask
             ),
             self_valid=decoder_mask,
+            self_all_valid=dec_all_valid,
+            flex_mask_cache={} if dec_mask_bool.is_cuda else None,
             position_ids=self._positions(decoder_mask),
             use_cache=False,
             **kwargs,

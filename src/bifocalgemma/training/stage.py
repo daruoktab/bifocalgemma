@@ -332,7 +332,7 @@ def build_bifocalgemma_adamw(
     betas: tuple[float, float] | None = None,
     eps: float | None = None,
 ) -> torch.optim.AdamW:
-    """Instantiate canonical AdamW optimizer with v4 default betas=(0.9, 0.95) and foreach=False."""
+    """Instantiate canonical AdamW optimizer with v4 default betas=(0.9, 0.95) and CUDA fused fast path."""
     default_opt = v4_optimizer_defaults()
     opt_cfg = (policy or {}).get("optimizer", default_opt)
     resolved_betas = (
@@ -342,6 +342,30 @@ def build_bifocalgemma_adamw(
     )
     resolved_eps = float(eps if eps is not None else opt_cfg.get("eps", default_opt["eps"]))
     resolved_wd = float(opt_cfg.get("weight_decay", 0.0))
+    all_params = [p for g in groups for p in g.get("params", ())]
+    can_use_fused = bool(
+        all_params
+        and torch.cuda.is_available()
+        and all(
+            isinstance(p, torch.Tensor)
+            and p.is_cuda
+            and not p.is_sparse
+            and p.dtype in (torch.float32, torch.bfloat16, torch.float16)
+            for p in all_params
+        )
+        and len({p.device for p in all_params}) == 1
+    )
+    if can_use_fused:
+        try:
+            return torch.optim.AdamW(
+                groups,
+                betas=(resolved_betas[0], resolved_betas[1]),
+                eps=resolved_eps,
+                weight_decay=resolved_wd,
+                fused=True,
+            )
+        except (RuntimeError, TypeError, ValueError):
+            pass
     return torch.optim.AdamW(
         groups,
         betas=(resolved_betas[0], resolved_betas[1]),
@@ -371,12 +395,30 @@ def clip_optimizer_group_grads(
             continue
         group_name = str(group.get("name", "default"))
         max_norm = group["clip_norm"] if "clip_norm" in group else default_clip_norm
+        use_foreach = (
+            all(
+                p.grad is not None and p.grad.is_cuda and not p.grad.is_sparse for p in group_params
+            )
+            and len({(p.grad.device, p.grad.dtype) for p in group_params if p.grad is not None})
+            == 1
+        )
         if max_norm is None:
-            sq_norm = sum(float(p.grad.detach().float().pow(2).sum().item()) for p in group_params)
-            group_grad_norms[group_name] = math.sqrt(sq_norm)
+            if use_foreach:
+                grads_list = [p.grad.detach() for p in group_params if p.grad is not None]
+                norms = torch._foreach_norm(grads_list)
+                group_grad_norms[group_name] = float(
+                    torch.linalg.vector_norm(torch.stack(norms)).item()
+                )
+            else:
+                sq_norm = sum(
+                    float(p.grad.detach().float().pow(2).sum().item())
+                    for p in group_params
+                    if p.grad is not None
+                )
+                group_grad_norms[group_name] = math.sqrt(sq_norm)
         else:
             group_grad_norms[group_name] = float(
-                torch.nn.utils.clip_grad_norm_(group_params, float(max_norm), foreach=False)
+                torch.nn.utils.clip_grad_norm_(group_params, float(max_norm), foreach=use_foreach)
             )
     total_norm = math.sqrt(sum(v * v for v in group_grad_norms.values()))
     return total_norm, group_grad_norms

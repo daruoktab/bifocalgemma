@@ -38,11 +38,22 @@ class ProbeLoRALinear(nn.Module):
         nn.init.normal_(self.lora_A, std=0.02)
 
     def forward(self, values):  # nn.Module.forward is annotated Callable.
-        x = values.float()
-        if self.training and self.dropout > 0.0 and self.scaling != 0.0:
+        if self.scaling == 0.0:
+            base_out = self.base(values)
+            if torch.is_grad_enabled() and (self.lora_A.requires_grad or self.lora_B.requires_grad):
+                return base_out + (self.lora_A.sum() + self.lora_B.sum()).to(values.dtype) * 0.0
+            return base_out
+        compute_dtype = (
+            values.dtype if values.dtype in (torch.bfloat16, torch.float16) else torch.float32
+        )
+        x = values.to(compute_dtype)
+        if self.training and self.dropout > 0.0:
             x = F.dropout(x, p=self.dropout, training=True)
-        delta = F.linear(F.linear(x, self.lora_A), self.lora_B)
-        return self.base(values) + delta.to(values.dtype) * self.scaling
+        delta = F.linear(
+            F.linear(x, self.lora_A.to(compute_dtype)),
+            self.lora_B.to(compute_dtype),
+        )
+        return self.base(values) + (delta * self.scaling).to(values.dtype)
 
 
 def configure_probe_training(

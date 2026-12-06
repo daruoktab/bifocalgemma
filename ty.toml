@@ -1,5 +1,5 @@
 [environment]
-python = "C:/Users/daru/miniconda3/envs/ai/python.exe"
+python = "C:/Users/daru/miniconda3/envs/training-or-finetuning/python.exe"
 
 [src]
 include = ["src", "tools", "tests"]

@@ -4,12 +4,36 @@ No quantization, context truncation, independent cross softmax or detached encod
 Eager remains the reference. Recompute trades throughput for activation memory.
 """
 
+from __future__ import annotations
+
+import contextlib
 import copy
+import importlib.util
+from collections.abc import Generator
+from typing import TYPE_CHECKING, Any
 
 import torch
 import torch.utils.checkpoint
 from torch.nn import functional as F
 from transformers.models.gemma4.modeling_gemma4 import Gemma4TextAttention, apply_rotary_pos_emb
+
+if TYPE_CHECKING:
+    from bifocalgemma.models.flex_attention import FlexBlockMaskCache
+
+SDPBackend: Any
+sdpa_kernel: Any
+try:
+    from torch.nn.attention import SDPBackend as _SDPBackend
+    from torch.nn.attention import sdpa_kernel as _sdpa_kernel
+
+    SDPBackend = _SDPBackend
+    sdpa_kernel = _sdpa_kernel
+except ImportError:  # pragma: no cover
+    SDPBackend = None
+    sdpa_kernel = None
+
+_FLASH_ATTN_FUNC: Any = None
+_FLASH_ATTN_CHECKED: bool = False
 
 DEFAULT_MEMORY_POLICY = {
     "version": "tiled_recompute_v1",
@@ -305,6 +329,132 @@ class _TiledAttention(torch.autograd.Function):
         return dq, dk, dv, None, None, None, None, None, None
 
 
+def _fused_sdpa_backends(max_dim: int) -> list[Any]:
+    """Return allowed fused CUDA SDPA backends, strictly excluding O(N^2) Math SDPA."""
+    if SDPBackend is None:
+        return []
+    if max_dim <= 128:
+        return [
+            SDPBackend.FLASH_ATTENTION,
+            SDPBackend.CUDNN_ATTENTION,
+            SDPBackend.EFFICIENT_ATTENTION,
+        ]
+    if max_dim <= 256:
+        return [
+            SDPBackend.FLASH_ATTENTION,
+            SDPBackend.EFFICIENT_ATTENTION,
+        ]
+    return [SDPBackend.EFFICIENT_ATTENTION]
+
+
+def _cuda_supports_sm120_flex(device: torch.device) -> bool:
+    """Return True on Hopper/Blackwell+ CUDA GPUs (e.g. sm_120) with Triton available."""
+    if device.type != "cuda" or importlib.util.find_spec("triton") is None:
+        return False
+    major, _ = torch.cuda.get_device_capability(device)
+    return major >= 9
+
+
+def _should_use_sdpa_flex(
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    *,
+    dropout: float,
+) -> bool:
+    """Return True when compiled dynamic FlexAttention is safe and faster than masked/tiled SDPA."""
+    head_dim = query.shape[-1]
+    return (
+        dropout == 0.0
+        and query.dtype in (torch.bfloat16, torch.float16)
+        and head_dim == key.shape[-1] == value.shape[-1]
+        and 16 <= head_dim <= 512
+        and (head_dim & (head_dim - 1)) == 0
+        and _cuda_supports_sm120_flex(query.device)
+    )
+
+
+@contextlib.contextmanager
+def _cuda_fused_sdpa_context(device_type: str, max_dim: int) -> Generator[None]:
+    """Enforce fused CUDA SDPA kernels without silent Math fallback."""
+    if device_type == "cuda":
+        if sdpa_kernel is None:
+            raise RuntimeError("torch.nn.attention.sdpa_kernel unavailable for fused CUDA SDPA.")
+        backends = _fused_sdpa_backends(max_dim)
+        if not backends:
+            raise RuntimeError("No fused CUDA SDPA backends available.")
+        with sdpa_kernel(backends):
+            yield
+        return
+    yield
+
+
+def _get_flash_attn_func() -> Any:
+    """Return validated flash_attn_func if installed and healthy on this GPU, else None."""
+    global _FLASH_ATTN_CHECKED, _FLASH_ATTN_FUNC
+    if _FLASH_ATTN_CHECKED:
+        return _FLASH_ATTN_FUNC
+    _FLASH_ATTN_CHECKED = True
+    if importlib.util.find_spec("flash_attn") is None or not torch.cuda.is_available():
+        return None
+    if torch.cuda.get_device_capability()[0] >= 12:
+        # FlashAttention-4 sm_120 packages fail on GQA/D=256 SMEM and backward dQ_single_wg;
+        # sm_120 routes sliding/masked paths through compiled 99 KiB FlexAttention instead.
+        return None
+    try:
+        from flash_attn import flash_attn_func  # type: ignore[import-not-found]
+
+        with torch.enable_grad():
+            q = torch.randn(1, 8, 4, 256, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+            k = torch.randn(1, 8, 2, 256, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+            v = torch.randn(1, 8, 2, 256, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+            out = flash_attn_func(q, k, v, dropout_p=0.0, causal=True, window_size=(2, 0))
+            grads = torch.autograd.grad(out.sum(), (q, k, v))
+        if torch.isfinite(out).all() and all(torch.isfinite(g).all() for g in grads):
+            _FLASH_ATTN_FUNC = flash_attn_func
+    except Exception:
+        _FLASH_ATTN_FUNC = None
+    return _FLASH_ATTN_FUNC
+
+
+def _try_flash_attn_sliding(
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    *,
+    scaling: float,
+    dropout: float,
+    bidirectional: bool,
+    window: int,
+) -> torch.Tensor | None:
+    """Execute single-shot sliding-window flash_attn when available and dtype/shape compatible."""
+    if (
+        query.device.type != "cuda"
+        or query.dtype not in (torch.bfloat16, torch.float16)
+        or query.shape[-1] != value.shape[-1]
+        or query.shape[-1] > 256
+        or query.shape[2] != key.shape[2]
+    ):
+        return None
+    fn = _get_flash_attn_func()
+    if fn is None:
+        return None
+    window_size = (window, window) if bidirectional else (window - 1, 0)
+    try:
+        out = fn(
+            query.transpose(1, 2),
+            key.transpose(1, 2),
+            value.transpose(1, 2),
+            dropout_p=dropout,
+            softmax_scale=scaling,
+            causal=not bidirectional,
+            window_size=window_size,
+        )
+        return out.transpose(1, 2)
+    except (RuntimeError, TypeError, ValueError):
+        return None
+
+
 def _sdpa_supported(query: torch.Tensor, key: torch.Tensor, value: torch.Tensor) -> bool:
     """Return True when F.scaled_dot_product_attention can safely execute this Q/K/V layout."""
     if not hasattr(F, "scaled_dot_product_attention"):
@@ -327,22 +477,36 @@ def sdpa_cross_attention(
     chunk_size: int = 128,
     dropout: float = 0.0,
     use_sdpa: bool = True,
+    enc_all_valid: bool | None = None,
+    query_all_valid: bool | None = None,
+    flex_mask_cache: FlexBlockMaskCache | None = None,
 ) -> torch.Tensor:
-    """Fused SDPA cross-attention with broadcast encoder mask and safe eager fallback.
+    """Fused SDPA / FlexAttention cross-attention with broadcast encoder mask and safe fallback.
 
     Preserves exact mask semantics (including wholly masked encoder/query rows)
-    without materializing a dense [B, 1, T_dec, N_enc] mask tensor. During training
-    (`torch.is_grad_enabled()`), `head_dim > 256` routes to recomputed `_TiledAttention`
-    so Math SDPA cannot retain O(T_dec * N_enc) softmax activations across tiles.
+    without materializing a dense [B, 1, T_dec, N_enc] mask tensor. On CUDA, executes
+    FLASH_ATTENTION for unpadded D<=256, 99 KiB compiled FlexAttention on sm_120+ for
+    padded or D>256 cross-attention, and fused Efficient SDPA (strictly excluding Math SDPA)
+    with automatic fallback to recomputed `_TiledAttention`.
     """
     batch, heads, length, width = query.shape
     if key.shape[2] == 0:
         return query.new_zeros((batch, heads, length, value.shape[-1]))
     eff_chunk = max(1, chunk_size)
     max_dim = max(width, value.shape[-1])
-    enc_mask_bool = encoder_valid.to(device=query.device, dtype=torch.bool)
+    enc_mask_bool = (
+        encoder_valid
+        if encoder_valid.device == query.device and encoder_valid.dtype == torch.bool
+        else encoder_valid.to(device=query.device, dtype=torch.bool)
+    )
     q_valid_bool = (
-        query_valid.to(device=query.device, dtype=torch.bool) if query_valid is not None else None
+        None
+        if query_valid is None
+        else (
+            query_valid
+            if query_valid.device == query.device and query_valid.dtype == torch.bool
+            else query_valid.to(device=query.device, dtype=torch.bool)
+        )
     )
     cross_mask_spec = {
         "cross": True,
@@ -350,70 +514,108 @@ def sdpa_cross_attention(
         "query_valid": q_valid_bool,
     }
 
-    # On CUDA, Flash/MemEfficient SDPA require head_dim <= 256. For head_dim > 256
-    # during training, tiling Math SDPA in Python retains every tile's softmax tensor
-    # simultaneously (O(T_dec * N_enc) VRAM). Route to recomputed _TiledAttention instead.
-    if torch.is_grad_enabled() and max_dim > 256 and dropout == 0.0:
+    if torch.is_grad_enabled() and max_dim > 256 and query.device.type != "cuda" and dropout == 0.0:
         return _TiledAttention.apply(
             query, key, value, cross_mask_spec, None, None, eff_chunk, scaling, None
         )
 
     if use_sdpa and _sdpa_supported(query, key, value):
         try:
-            k_cast = key.to(query.dtype)
-            v_cast = value.to(query.dtype)
-            enc_mask = enc_mask_bool[:, None, None, :]
-            has_enc = enc_mask.any(dim=-1, keepdim=True)
-            safe_enc_mask = enc_mask | ~has_enc
-            enable_gqa = heads != k_cast.shape[1]
-            # Single-shot when short or Flash/MemEfficient-eligible (head_dim <= 256 on CUDA);
-            # tile over query length otherwise to keep transient workspace bounded for head_dim=512.
-            if length <= eff_chunk or (query.device.type == "cuda" and max_dim <= 256):
-                out = F.scaled_dot_product_attention(
-                    query,
-                    k_cast,
-                    v_cast,
-                    attn_mask=safe_enc_mask,
-                    dropout_p=dropout,
-                    scale=scaling,
-                    enable_gqa=enable_gqa,
-                )
-            else:
-                checkpoint_tiles = torch.is_grad_enabled() and max_dim > 256
+            k_cast = key if key.dtype == query.dtype else key.to(query.dtype)
+            v_cast = value if value.dtype == query.dtype else value.to(query.dtype)
+            resolved_enc_all_valid = (
+                bool(enc_mask_bool.all()) if enc_all_valid is None else enc_all_valid
+            )
+            if (not resolved_enc_all_valid or max_dim > 256) and _should_use_sdpa_flex(
+                query, k_cast, v_cast, dropout=dropout
+            ):
+                try:
+                    from bifocalgemma.models.flex_attention import fused_attention
 
-                def _sdpa_tile(
-                    q_slice: torch.Tensor,
-                    k_tensor: torch.Tensor,
-                    v_tensor: torch.Tensor,
-                    mask_tensor: torch.Tensor,
-                ) -> torch.Tensor:
-                    return F.scaled_dot_product_attention(
-                        q_slice,
-                        k_tensor,
-                        v_tensor,
-                        attn_mask=mask_tensor,
+                    return fused_attention(
+                        query,
+                        k_cast,
+                        v_cast,
+                        scaling=scaling,
+                        attention_mask=cross_mask_spec,
+                        block_mask_cache=flex_mask_cache,
+                    )
+                except Exception:
+                    pass
+
+            if resolved_enc_all_valid:
+                attn_mask_arg: torch.Tensor | None = None
+                has_enc: torch.Tensor | None = None
+            else:
+                enc_mask = enc_mask_bool[:, None, None, :]
+                has_enc = enc_mask.any(dim=-1, keepdim=True)
+                attn_mask_arg = enc_mask | ~has_enc
+            enable_gqa = heads != k_cast.shape[1]
+            with _cuda_fused_sdpa_context(query.device.type, max_dim):
+                if length <= eff_chunk or query.device.type == "cuda":
+                    out = F.scaled_dot_product_attention(
+                        query,
+                        k_cast,
+                        v_cast,
+                        attn_mask=attn_mask_arg,
                         dropout_p=dropout,
                         scale=scaling,
                         enable_gqa=enable_gqa,
                     )
+                else:
+                    checkpoint_tiles = (
+                        torch.is_grad_enabled() and max_dim > 256 and query.device.type != "cuda"
+                    )
 
-                pieces = []
-                for start in range(0, length, eff_chunk):
-                    stop = min(length, start + eff_chunk)
-                    q_slice = query[:, :, start:stop]
-                    if checkpoint_tiles:
-                        tile_out = torch.utils.checkpoint.checkpoint(
-                            _sdpa_tile,
+                    def _sdpa_tile(
+                        q_slice: torch.Tensor,
+                        k_tensor: torch.Tensor,
+                        v_tensor: torch.Tensor,
+                        mask_tensor: torch.Tensor | None,
+                    ) -> torch.Tensor:
+                        return F.scaled_dot_product_attention(
                             q_slice,
-                            k_cast,
-                            v_cast,
-                            safe_enc_mask,
-                            use_reentrant=False,
+                            k_tensor,
+                            v_tensor,
+                            attn_mask=mask_tensor,
+                            dropout_p=dropout,
+                            scale=scaling,
+                            enable_gqa=enable_gqa,
                         )
-                    else:
-                        tile_out = _sdpa_tile(q_slice, k_cast, v_cast, safe_enc_mask)
-                    pieces.append(tile_out)
-                out = torch.cat(pieces, dim=2)
+
+                    pieces = []
+                    for start in range(0, length, eff_chunk):
+                        stop = min(length, start + eff_chunk)
+                        q_slice = query[:, :, start:stop]
+                        if checkpoint_tiles and attn_mask_arg is not None:
+                            tile_out = torch.utils.checkpoint.checkpoint(
+                                _sdpa_tile,
+                                q_slice,
+                                k_cast,
+                                v_cast,
+                                attn_mask_arg,
+                                use_reentrant=False,
+                            )
+                        elif checkpoint_tiles:
+                            tile_out = torch.utils.checkpoint.checkpoint(
+                                lambda q_, k_, v_: _sdpa_tile(q_, k_, v_, None),
+                                q_slice,
+                                k_cast,
+                                v_cast,
+                                use_reentrant=False,
+                            )
+                        else:
+                            tile_out = _sdpa_tile(q_slice, k_cast, v_cast, attn_mask_arg)
+                        pieces.append(tile_out)
+                    out = torch.cat(pieces, dim=2)
+            if has_enc is None:
+                if q_valid_bool is not None:
+                    resolved_q_all_valid = (
+                        bool(q_valid_bool.all()) if query_all_valid is None else query_all_valid
+                    )
+                    if not resolved_q_all_valid:
+                        return out.masked_fill(~q_valid_bool[:, None, :, None], 0.0)
+                return out
             out_valid = has_enc
             if q_valid_bool is not None:
                 out_valid = out_valid & q_valid_bool[:, None, :, None]
@@ -458,11 +660,13 @@ def sdpa_attention(
     encoder_valid=None,
     decoder_valid=None,
     window=None,
+    flex_mask_cache: FlexBlockMaskCache | None = None,
 ) -> torch.Tensor:
     """SDPA / FlashAttention fast path with window-sliced KV tiles and safe eager fallback.
 
-    During training (`torch.is_grad_enabled()`), `head_dim > 256` routes to recomputed
-    `_TiledAttention` so Math SDPA cannot retain O(N^2) softmax activations across tiles.
+    On CUDA, executes fused SDPA kernels (Flash/cuDNN for <=256, cuDNN/Efficient for >256,
+    strictly excluding O(N^2) Math SDPA) with automatic fallback to `_TiledAttention`.
+    Non-CUDA training with `head_dim > 256` routes directly to `_TiledAttention`.
     """
     if not _sdpa_supported(query, key, value):
         return _TiledAttention.apply(
@@ -492,7 +696,7 @@ def sdpa_attention(
 
     batch, heads, q_len, width = query.shape
     max_dim = max(width, value.shape[-1])
-    if torch.is_grad_enabled() and max_dim > 256 and dropout == 0.0:
+    if torch.is_grad_enabled() and max_dim > 256 and query.device.type != "cuda" and dropout == 0.0:
         return _TiledAttention.apply(
             query,
             key,
@@ -509,7 +713,7 @@ def sdpa_attention(
     v_cast = value.to(query.dtype)
     enable_gqa = heads != k_cast.shape[1]
     eff_chunk = max(chunk_size, 256) if not torch.is_grad_enabled() else max(1, chunk_size)
-    checkpoint_tiles = torch.is_grad_enabled() and max_dim > 256
+    checkpoint_tiles = torch.is_grad_enabled() and max_dim > 256 and query.device.type != "cuda"
 
     def _run_sdpa_tile(
         q_slice: torch.Tensor,
@@ -561,142 +765,279 @@ def sdpa_attention(
         )
 
     try:
-        if encoder_valid is not None:
-            pieces = []
-            for start in range(0, q_len, eff_chunk):
-                stop = min(q_len, start + eff_chunk)
-                mask = joint_visibility_tile(encoder_valid, decoder_valid, start, stop, window)
-                has_any = mask.any(dim=-1, keepdim=True)
-                safe_mask = mask | ~has_any
-                tile_out = _run_sdpa_tile(query[:, :, start:stop], k_cast, v_cast, safe_mask)
-                pieces.append(tile_out.masked_fill(~has_any, 0.0))
-            return torch.cat(pieces, dim=2)
-
-        if isinstance(attention_mask, dict):
-            valid = attention_mask["valid"].to(device=query.device, dtype=torch.bool)
+        valid: torch.Tensor | None = None
+        bidirectional = False
+        all_valid = False
+        if encoder_valid is None and isinstance(attention_mask, dict):
+            raw_valid = attention_mask["valid"]
+            valid_tensor = (
+                raw_valid
+                if raw_valid.device == query.device and raw_valid.dtype == torch.bool
+                else raw_valid.to(device=query.device, dtype=torch.bool)
+            )
+            valid = valid_tensor
             bidirectional = bool(attention_mask["bidirectional"])
-            positions = torch.arange(k_len, device=query.device)
-
-            if bidirectional and not window:
-                k_mask = valid[:, None, None, :]
-                has_any = k_mask.any(dim=-1, keepdim=True)
-                safe_mask = k_mask | ~has_any
-                q_valid = valid[:, None, :, None]
-                if q_len <= eff_chunk or (query.device.type == "cuda" and max_dim <= 256):
-                    out = F.scaled_dot_product_attention(
+            cached_all_valid = attention_mask.get("all_valid")
+            all_valid = (
+                bool(valid_tensor.all()) if cached_all_valid is None else bool(cached_all_valid)
+            )
+            # Keep FLASH_ATTENTION (attn_mask=None) for unpadded D<=256 full or short-window paths
+            if (
+                max_dim <= 256
+                and all_valid
+                and q_len == k_len
+                and query.device.type == "cuda"
+                and (not window or q_len <= window)
+            ):
+                with _cuda_fused_sdpa_context(query.device.type, max_dim):
+                    return F.scaled_dot_product_attention(
                         query,
                         k_cast,
                         v_cast,
-                        attn_mask=safe_mask,
+                        attn_mask=None,
+                        dropout_p=dropout,
+                        is_causal=not bidirectional,
+                        scale=scaling,
+                        enable_gqa=enable_gqa,
+                    )
+            if q_len == k_len and _should_use_sdpa_flex(query, k_cast, v_cast, dropout=dropout):
+                try:
+                    from bifocalgemma.models.flex_attention import fused_attention
+
+                    return fused_attention(
+                        query,
+                        k_cast,
+                        v_cast,
+                        scaling=scaling,
+                        attention_mask={"valid": valid_tensor, "bidirectional": bidirectional},
+                        window=window,
+                        block_mask_cache=flex_mask_cache,
+                    )
+                except Exception:
+                    pass
+            if (
+                window
+                and q_len == k_len
+                and q_len > window
+                and query.device.type == "cuda"
+                and all_valid
+            ):
+                fa_out = _try_flash_attn_sliding(
+                    query,
+                    k_cast,
+                    v_cast,
+                    scaling=scaling,
+                    dropout=dropout,
+                    bidirectional=bidirectional,
+                    window=window,
+                )
+                if fa_out is not None:
+                    return fa_out
+        elif encoder_valid is not None and _should_use_sdpa_flex(
+            query, k_cast, v_cast, dropout=dropout
+        ):
+            try:
+                from bifocalgemma.models.flex_attention import fused_attention
+
+                return fused_attention(
+                    query,
+                    k_cast,
+                    v_cast,
+                    scaling=scaling,
+                    encoder_valid=encoder_valid,
+                    decoder_valid=decoder_valid,
+                    window=window,
+                    block_mask_cache=flex_mask_cache,
+                )
+            except Exception:
+                pass
+
+        with _cuda_fused_sdpa_context(query.device.type, max_dim):
+            if encoder_valid is not None:
+                pieces = []
+                for start in range(0, q_len, eff_chunk):
+                    stop = min(q_len, start + eff_chunk)
+                    mask = joint_visibility_tile(encoder_valid, decoder_valid, start, stop, window)
+                    has_any = mask.any(dim=-1, keepdim=True)
+                    safe_mask = mask | ~has_any
+                    tile_out = _run_sdpa_tile(query[:, :, start:stop], k_cast, v_cast, safe_mask)
+                    pieces.append(tile_out.masked_fill(~has_any, 0.0))
+                return torch.cat(pieces, dim=2)
+
+            if valid is not None:
+                if bidirectional and not window:
+                    if all_valid:
+                        if q_len <= eff_chunk or query.device.type == "cuda":
+                            return F.scaled_dot_product_attention(
+                                query,
+                                k_cast,
+                                v_cast,
+                                attn_mask=None,
+                                dropout_p=dropout,
+                                scale=scaling,
+                                enable_gqa=enable_gqa,
+                            )
+                        pieces = []
+                        for start in range(0, q_len, eff_chunk):
+                            stop = min(q_len, start + eff_chunk)
+                            pieces.append(
+                                _run_sdpa_tile(query[:, :, start:stop], k_cast, v_cast, None)
+                            )
+                        return torch.cat(pieces, dim=2)
+                    k_mask = valid[:, None, None, :]
+                    has_any = k_mask.any(dim=-1, keepdim=True)
+                    safe_mask = k_mask | ~has_any
+                    q_valid = valid[:, None, :, None]
+                    if q_len <= eff_chunk or query.device.type == "cuda":
+                        out = F.scaled_dot_product_attention(
+                            query,
+                            k_cast,
+                            v_cast,
+                            attn_mask=safe_mask,
+                            dropout_p=dropout,
+                            scale=scaling,
+                            enable_gqa=enable_gqa,
+                        )
+                    else:
+                        pieces = []
+                        for start in range(0, q_len, eff_chunk):
+                            stop = min(q_len, start + eff_chunk)
+                            pieces.append(
+                                _run_sdpa_tile(query[:, :, start:stop], k_cast, v_cast, safe_mask)
+                            )
+                        out = torch.cat(pieces, dim=2)
+                    return out.masked_fill(~(has_any & q_valid), 0.0)
+
+                if (
+                    not bidirectional
+                    and not window
+                    and q_len == k_len
+                    and query.device.type == "cuda"
+                    and all_valid
+                ):
+                    return F.scaled_dot_product_attention(
+                        query,
+                        k_cast,
+                        v_cast,
+                        attn_mask=None,
+                        dropout_p=dropout,
+                        is_causal=True,
+                        scale=scaling,
+                        enable_gqa=enable_gqa,
+                    )
+
+                if (
+                    window
+                    and q_len == k_len
+                    and q_len <= window
+                    and query.device.type == "cuda"
+                    and all_valid
+                ):
+                    return F.scaled_dot_product_attention(
+                        query,
+                        k_cast,
+                        v_cast,
+                        attn_mask=None,
+                        dropout_p=dropout,
+                        is_causal=not bidirectional,
+                        scale=scaling,
+                        enable_gqa=enable_gqa,
+                    )
+
+                positions = torch.arange(k_len, device=query.device)
+                sdpa_tile_chunk = (
+                    max(eff_chunk, 2048 if not torch.is_grad_enabled() else 1024)
+                    if (max_dim <= 256 or query.device.type == "cuda")
+                    else eff_chunk
+                )
+                pieces = []
+                for start in range(0, q_len, sdpa_tile_chunk):
+                    stop = min(q_len, start + sdpa_tile_chunk)
+                    q_pos = positions[start:stop, None]
+                    if window:
+                        if bidirectional:
+                            k_start = max(0, start - window)
+                            k_stop = min(k_len, stop + window)
+                            k_pos = positions[None, k_start:k_stop]
+                            visible = (k_pos - q_pos).abs() <= window
+                        else:
+                            k_start = max(0, start - window + 1)
+                            k_stop = min(k_len, stop)
+                            k_pos = positions[None, k_start:k_stop]
+                            visible = (k_pos <= q_pos) & ((q_pos - k_pos) < window)
+                    else:
+                        k_start = 0
+                        k_stop = min(k_len, stop)
+                        k_pos = positions[None, k_start:k_stop]
+                        visible = k_pos <= q_pos
+
+                    if all_valid:
+                        tile_mask = visible[None, None]
+                        has_any_tile = (
+                            tile_mask.any(dim=-1, keepdim=True) if q_len != k_len else None
+                        )
+                        safe_mask = (
+                            tile_mask | ~has_any_tile if has_any_tile is not None else tile_mask
+                        )
+                    else:
+                        tile_mask = visible[None, None] & valid[:, None, None, k_start:k_stop]
+                        has_any_tile = tile_mask.any(dim=-1, keepdim=True)
+                        safe_mask = tile_mask | ~has_any_tile
+
+                    tile_out = _run_sdpa_tile(
+                        query[:, :, start:stop],
+                        k_cast[:, :, k_start:k_stop],
+                        v_cast[:, :, k_start:k_stop],
+                        safe_mask,
+                    )
+                    if all_valid and q_len == k_len:
+                        pieces.append(tile_out)
+                    elif has_any_tile is not None:
+                        row_valid = (
+                            has_any_tile
+                            if all_valid
+                            else (has_any_tile & valid[:, None, start:stop, None])
+                        )
+                        pieces.append(tile_out.masked_fill(~row_valid, 0.0))
+                    else:
+                        pieces.append(tile_out.masked_fill(~valid[:, None, start:stop, None], 0.0))
+                return torch.cat(pieces, dim=2)
+
+            if attention_mask is None:
+                if q_len <= eff_chunk or query.device.type == "cuda":
+                    return F.scaled_dot_product_attention(
+                        query,
+                        k_cast,
+                        v_cast,
+                        attn_mask=None,
                         dropout_p=dropout,
                         scale=scaling,
                         enable_gqa=enable_gqa,
                     )
-                else:
-                    pieces = []
-                    for start in range(0, q_len, eff_chunk):
-                        stop = min(q_len, start + eff_chunk)
-                        pieces.append(
-                            _run_sdpa_tile(query[:, :, start:stop], k_cast, v_cast, safe_mask)
-                        )
-                    out = torch.cat(pieces, dim=2)
-                return out.masked_fill(~(has_any & q_valid), 0.0)
+                pieces = []
+                for start in range(0, q_len, eff_chunk):
+                    stop = min(q_len, start + eff_chunk)
+                    pieces.append(_run_sdpa_tile(query[:, :, start:stop], k_cast, v_cast, None))
+                return torch.cat(pieces, dim=2)
 
-            if (
-                not bidirectional
-                and not window
-                and q_len == k_len
-                and query.device.type == "cuda"
-                and max_dim <= 256
-                and bool(valid.all())
-            ):
-                return F.scaled_dot_product_attention(
-                    query,
-                    k_cast,
-                    v_cast,
-                    attn_mask=None,
-                    dropout_p=dropout,
-                    is_causal=True,
-                    scale=scaling,
-                    enable_gqa=enable_gqa,
-                )
-
-            # Use large SDPA tiles for Flash/MemEfficient-eligible head_dim <= 256 so 32K sliding
-            # windows execute in 16-32 fused CUDA launches instead of 256 Python loop iterations.
-            sdpa_tile_chunk = (
-                max(eff_chunk, 2048 if not torch.is_grad_enabled() else 1024)
-                if max_dim <= 256
-                else eff_chunk
-            )
-            pieces = []
-            for start in range(0, q_len, sdpa_tile_chunk):
-                stop = min(q_len, start + sdpa_tile_chunk)
-                q_pos = positions[start:stop, None]
-                if window:
-                    if bidirectional:
-                        k_start = max(0, start - window)
-                        k_stop = min(k_len, stop + window)
-                        k_pos = positions[None, k_start:k_stop]
-                        visible = (k_pos - q_pos).abs() <= window
-                    else:
-                        k_start = max(0, start - window + 1)
-                        k_stop = min(k_len, stop)
-                        k_pos = positions[None, k_start:k_stop]
-                        visible = (k_pos <= q_pos) & ((q_pos - k_pos) < window)
-                else:
-                    # Full causal self-attention: only keys [:stop] can be visible.
-                    k_start = 0
-                    k_stop = min(k_len, stop)
-                    k_pos = positions[None, k_start:k_stop]
-                    visible = k_pos <= q_pos
-
-                tile_mask = visible[None, None] & valid[:, None, None, k_start:k_stop]
-                has_any = tile_mask.any(dim=-1, keepdim=True)
-                safe_mask = tile_mask | ~has_any
-                tile_out = _run_sdpa_tile(
-                    query[:, :, start:stop],
-                    k_cast[:, :, k_start:k_stop],
-                    v_cast[:, :, k_start:k_stop],
-                    safe_mask,
-                )
-                pieces.append(
-                    tile_out.masked_fill(~(has_any & valid[:, None, start:stop, None]), 0.0)
-                )
-            return torch.cat(pieces, dim=2)
-
-        if attention_mask is None:
-            if q_len <= eff_chunk or (query.device.type == "cuda" and max_dim <= 256):
-                return F.scaled_dot_product_attention(
-                    query,
-                    k_cast,
-                    v_cast,
-                    attn_mask=None,
-                    dropout_p=dropout,
-                    scale=scaling,
-                    enable_gqa=enable_gqa,
-                )
+            # Boolean tensor mask
+            if attention_mask.ndim == 2:
+                attention_mask = attention_mask[:, None, None, :]
+            elif attention_mask.ndim == 3:
+                attention_mask = attention_mask[:, None, :, :]
+            elif attention_mask.ndim < 2 or attention_mask.ndim > 4:
+                raise ValueError(f"Expected 2D-4D attention_mask, got {attention_mask.ndim}D.")
             pieces = []
             for start in range(0, q_len, eff_chunk):
                 stop = min(q_len, start + eff_chunk)
-                pieces.append(_run_sdpa_tile(query[:, :, start:stop], k_cast, v_cast, None))
+                tile_mask = attention_mask[..., start:stop, :].to(
+                    device=query.device, dtype=torch.bool
+                )
+                has_any = tile_mask.any(dim=-1, keepdim=True)
+                safe_mask = tile_mask | ~has_any
+                tile_out = _run_sdpa_tile(query[:, :, start:stop], k_cast, v_cast, safe_mask)
+                pieces.append(tile_out.masked_fill(~has_any, 0.0))
             return torch.cat(pieces, dim=2)
-
-        # Boolean tensor mask
-        if attention_mask.ndim == 2:
-            attention_mask = attention_mask[:, None, None, :]
-        elif attention_mask.ndim == 3:
-            attention_mask = attention_mask[:, None, :, :]
-        elif attention_mask.ndim < 2 or attention_mask.ndim > 4:
-            raise ValueError(f"Expected 2D-4D attention_mask, got {attention_mask.ndim}D.")
-        pieces = []
-        for start in range(0, q_len, eff_chunk):
-            stop = min(q_len, start + eff_chunk)
-            tile_mask = attention_mask[..., start:stop, :].to(device=query.device, dtype=torch.bool)
-            has_any = tile_mask.any(dim=-1, keepdim=True)
-            safe_mask = tile_mask | ~has_any
-            tile_out = _run_sdpa_tile(query[:, :, start:stop], k_cast, v_cast, safe_mask)
-            pieces.append(tile_out.masked_fill(~has_any, 0.0))
-        return torch.cat(pieces, dim=2)
     except (RuntimeError, TypeError):
         return _TiledAttention.apply(
             query,
@@ -724,6 +1065,7 @@ def tiled_attention(
     decoder_valid=None,
     window=None,
     backend="tiled_eager_fp32",
+    flex_mask_cache: FlexBlockMaskCache | None = None,
 ):
     if chunk_size < 1 or query.shape[2] < 1:
         raise ValueError("Attention chunk size and query length must be positive.")
@@ -743,6 +1085,7 @@ def tiled_attention(
             encoder_valid=encoder_valid,
             decoder_valid=decoder_valid,
             window=window,
+            flex_mask_cache=flex_mask_cache,
         )
     if backend == "flex_attention" or (backend == "hybrid_flex" and query.shape[-1] <= 256):
         from bifocalgemma.models.flex_attention import fused_attention
@@ -756,6 +1099,7 @@ def tiled_attention(
             encoder_valid=encoder_valid,
             decoder_valid=decoder_valid,
             window=window,
+            block_mask_cache=flex_mask_cache,
         )
     return _TiledAttention.apply(
         query, key, value, attention_mask, encoder_valid, decoder_valid, chunk_size, scaling, window
@@ -795,7 +1139,11 @@ class TiledEncoderAttention(Gemma4TextAttention):
             shared_kv_states[self.layer_type] = (key, value)
         valid = kwargs.get("self_valid") if getattr(self, "structured_masks", False) else None
         if valid is not None:
-            attention_mask = {"valid": valid, "bidirectional": not self.is_causal}
+            attention_mask = {
+                "valid": valid,
+                "bidirectional": not self.is_causal,
+                "all_valid": kwargs.get("self_all_valid"),
+            }
         backend = getattr(self, "attention_backend", "tiled_eager_fp32")
         if (
             backend == "tiled_eager_fp32"
@@ -814,6 +1162,7 @@ class TiledEncoderAttention(Gemma4TextAttention):
             attention_mask=attention_mask,
             window=self.sliding_window,
             backend=backend,
+            flex_mask_cache=kwargs.get("flex_mask_cache"),
         )
         result = result.transpose(1, 2).contiguous().reshape(batch, length, -1)
         return self.o_proj(result), None
@@ -884,6 +1233,7 @@ class TiledMergedAttention(TiledEncoderAttention):
             decoder_valid=decoder_valid,
             window=self.sliding_window,
             backend=getattr(self, "attention_backend", "tiled_eager_fp32"),
+            flex_mask_cache=kwargs.get("flex_mask_cache"),
         )
         result = result.transpose(1, 2).contiguous().reshape(batch, length, -1)
         return self.o_proj(result), None

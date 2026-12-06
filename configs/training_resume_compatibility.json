@@ -1,10 +1,10 @@
 {
   "version": "clean_sliding_bifocal_v4_ep2",
-  "reason": "New 2.0-epoch v4-ep2 training identity (5,992 steps, 15% Stage-1 = 899 steps), @@ hunk-span diff weighting, length_capped=256 loss, anti-overfitting LoRA/bridge regularization, tightened anti-shortcut + encoder retrieval aug, and active subfolder reset to latest across all 10 matrix models.",
+  "reason": "New 2.0-epoch v4-ep2 training identity (5,992 steps, 15% Stage-1 = 899 steps), @@ hunk-span diff weighting, length_capped=256 loss, anti-overfitting LoRA/bridge regularization, tightened anti-shortcut + encoder retrieval aug, active subfolder reset to latest across all 10 matrix models, and training-equivalent sm_120 99 KiB compiled dynamic FlexAttention + shared BlockMask + fused CUDA SDPA/AdamW/ProbeLoRA.",
   "baseline_runtime_sha256": "bc625b19d22d4d8e57eb40e2e019205b8533cb88ffd9f01c759fc65b54f93df7",
   "baseline_training_semantics_sha256": "bb2bd02692ed4572b75898f44f1b97d9e4ef26a231e9455844799c2941495cec",
-  "approved_source_semantics_sha256": "bb2bd02692ed4572b75898f44f1b97d9e4ef26a231e9455844799c2941495cec",
-  "source_semantics_sha256": "bb2bd02692ed4572b75898f44f1b97d9e4ef26a231e9455844799c2941495cec",
+  "approved_source_semantics_sha256": "d077295f2868c1b4a8ff3d0b543692d75259bcec3afd08666b03b9fce8a7d026",
+  "source_semantics_sha256": "d077295f2868c1b4a8ff3d0b543692d75259bcec3afd08666b03b9fce8a7d026",
   "reviewed_changed_files": {
     "__main__.py": {
       "after": "329ed62ac2b62817872f2606bdd1e89fbd68f99a73a2313426327812f181e248"
@@ -49,19 +49,19 @@
       "after": "f51989af2a2764e87009c7de6aa38ea222eebf174e829685fe8216365bf2bcbd"
     },
     "modeling_bifocalgemma.py": {
-      "after": "2ac4e31a8774ec1354aefb0ad83e51f9d2e98b5a991fe9febc2f586b2417168d"
+      "after": "e0fd47e55aafa4461e3a3986ec6414cd342398e5b9a0893d2e7d3365254f70b1"
     },
     "models/bridge.py": {
       "after": "c39a414ad5373da1d0739d0e255f4b5ae3390e5264249f605bd82ef4fca6e0b2"
     },
     "models/cross_attention.py": {
-      "after": "4b589f75614f2e39571f91a01a4efac5eb84908c202db32a5aaa94e6e6243fc3"
+      "after": "681d2cec095497a467eed67534c7cba9bacfae7440643be13b6021a0ce75e257"
     },
     "models/inference_cache.py": {
       "after": "7c4a99880b28a065e9c01266331f6b523c06a6076fda3836fe593a33c793061b"
     },
     "models/memory_efficient.py": {
-      "after": "0bc33453b56c09d4dd3b783764afdd256748d5facdb1c5d640e27144689ae1aa"
+      "after": "f0f8f3a4558e43507399e4b7c20025e0f025a5b0969233225d30464c0e7d8a4b"
     },
     "scaffold.py": {
       "after": "0000dfb3dacc93d6c3bb31b135f9f438cc8f34b81ffc9d1c7a86e8a44868a885"
@@ -82,7 +82,7 @@
       "after": "983c0b95947c3a79f7fac0a588350555db44da5465e9eabc0053d1aef6053b5e"
     },
     "training/matrix.py": {
-      "after": "239cb657480bada9ad49aebc2af261d351205ce08bd772ff83e95e7f4497cc44"
+      "after": "46c9560b9548c8074c8aa81a6f06c5f82a284c9af6677d0222119a07053d63e5"
     },
     "training/objectives.py": {
       "after": "352cef75428b1f13de12f4c997b85f0df33ee4966cfd35cf19fc6f80adfd8d52"
@@ -100,7 +100,13 @@
       "after": "66c55cf2e5925f25ea4baa7e9bccc5bbdb52145d12cc692107a42acddd220b3c"
     },
     "training/stage.py": {
-      "after": "b9262445f47e5343666a30f94c04e1dd31de9feb0513788fe8f1736a2fc9e1fd"
+      "after": "c1bd327d7f26e431e69b0f41778f69a1daee130dec2c9c393428c8293d5dd42d"
+    },
+    "models/flex_attention.py": {
+      "after": "96152056802e1b5b480125b8ae9413a26fa34ca72f382bdc7be91df47ac3eb9f"
+    },
+    "training/memory_probe.py": {
+      "after": "9bf408f392ea82260a02646626fd15a51906fbe0f0766aae8b4c8e94c5d70258"
     }
   }
 }

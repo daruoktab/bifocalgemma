@@ -106,6 +106,63 @@ def _norm_weight_dtype(norm: Any, default: torch.dtype) -> torch.dtype:
     return w.dtype if isinstance(w, torch.Tensor) else default
 
 
+def precompute_decoder_cross_kv(
+    decoder: Any,
+    encoder_hidden_states: torch.Tensor | None,
+) -> dict[int, tuple[torch.Tensor, torch.Tensor]] | None:
+    """Precompute stationary cross-attention K/V once per decoder pass when memory-safe.
+
+    Eliminates redundant `_project_cross_kv` recomputations during `gradient_checkpointing`
+    backward while preserving exact dtype/autograd semantics and bounding VRAM footprint.
+    """
+    if (
+        decoder is None
+        or encoder_hidden_states is None
+        or encoder_hidden_states.ndim != 3
+        or encoder_hidden_states.shape[1] == 0
+    ):
+        return None
+    layers = getattr(decoder, "layers", None)
+    if not layers:
+        return None
+
+    batch, enc_len, _ = encoder_hidden_states.shape
+    owner_attns: list[Any] = []
+    approx_bytes = 0
+    bytes_per_elem = 12 if torch.is_grad_enabled() else 4
+    for layer in layers:
+        attn = getattr(layer, "self_attn", None)
+        if isinstance(attn, FullCrossTiledAttention) and _owns_cross_kv(attn):
+            owner_attns.append(attn)
+            kv_heads = int(attn.config.per_layer_config[attn.layer_idx].num_key_value_heads)
+            approx_bytes += batch * enc_len * kv_heads * int(attn.head_dim) * bytes_per_elem
+
+    if not owner_attns:
+        return None
+
+    dev = encoder_hidden_states.device
+    if dev.type == "cuda":
+        try:
+            free_bytes, total_bytes = torch.cuda.mem_get_info(dev)
+            max_budget = min(total_bytes // 6, max(0, free_bytes - (4 * 1024**3)))
+            if approx_bytes > max_budget:
+                return None
+        except Exception:
+            return None
+    elif approx_bytes > 256 * 1024**2:
+        return None
+
+    embed = getattr(decoder, "embed_tokens", None)
+    embed_w = getattr(embed, "weight", None)
+    target_dtype = (
+        embed_w.dtype if isinstance(embed_w, torch.Tensor) else encoder_hidden_states.dtype
+    )
+    return {
+        int(attn.layer_idx): _project_cross_kv(attn, encoder_hidden_states, target_dtype)
+        for attn in owner_attns
+    }
+
+
 class FullCrossCachedAttention(inference_cache_mod.CachedAttention):
     """Cached inference attention matching FullCrossTiledAttention with static cross-KV cache and batched left-pad support."""
 
@@ -426,15 +483,25 @@ class FullCrossTiledAttention(TiledMergedAttention):
 
         has_encoder_tokens = encoder_hidden_states.shape[1] > 0
         owns_cross_kv = _owns_cross_kv(self)
+        precomputed_map = kwargs.get("precomputed_cross_kv")
+        precomputed_pair = (
+            precomputed_map.get(int(self.layer_idx)) if isinstance(precomputed_map, dict) else None
+        )
         if self.is_kv_shared_layer:
             key_self, value_self, shared_cross_key, shared_cross_value = shared_kv_states[
                 self.layer_type
             ]
             if owns_cross_kv:
                 if has_encoder_tokens:
-                    cross_key, cross_value = _project_cross_kv(
-                        self, encoder_hidden_states, query_self.dtype
-                    )
+                    if (
+                        precomputed_pair is not None
+                        and precomputed_pair[0].dtype == query_self.dtype
+                    ):
+                        cross_key, cross_value = precomputed_pair
+                    else:
+                        cross_key, cross_value = _project_cross_kv(
+                            self, encoder_hidden_states, query_self.dtype
+                        )
                 else:
                     cross_key, cross_value = None, None
             else:
@@ -446,9 +513,12 @@ class FullCrossTiledAttention(TiledMergedAttention):
             key_self = apply_rotary_pos_emb(key_self, cos, sin, unsqueeze_dim=2).transpose(1, 2)
             value_self = self.v_norm(self.v_proj(hidden_states).view(shape)).transpose(1, 2)
             if has_encoder_tokens and owns_cross_kv:
-                cross_key, cross_value = _project_cross_kv(
-                    self, encoder_hidden_states, query_self.dtype
-                )
+                if precomputed_pair is not None and precomputed_pair[0].dtype == query_self.dtype:
+                    cross_key, cross_value = precomputed_pair
+                else:
+                    cross_key, cross_value = _project_cross_kv(
+                        self, encoder_hidden_states, query_self.dtype
+                    )
             else:
                 cross_key, cross_value = None, None
         if self.store_full_length_kv:
@@ -468,7 +538,13 @@ class FullCrossTiledAttention(TiledMergedAttention):
             and not getattr(self, "_force_eager_eval", False)
         ):
             backend_name = "sdpa"
-        self_mask = {"valid": decoder_valid, "bidirectional": False}
+        flex_mask_cache = kwargs.get("flex_mask_cache")
+        dec_all_valid = kwargs.get("dec_all_valid")
+        self_mask = {
+            "valid": decoder_valid,
+            "bidirectional": False,
+            "all_valid": dec_all_valid,
+        }
         self_out = tiled_attention(
             query_self,
             key_self,
@@ -479,6 +555,7 @@ class FullCrossTiledAttention(TiledMergedAttention):
             attention_mask=self_mask,
             window=self.sliding_window,
             backend=backend_name,
+            flex_mask_cache=flex_mask_cache,
         )
 
         if has_encoder_tokens and cross_key is not None and cross_value is not None:
@@ -498,6 +575,9 @@ class FullCrossTiledAttention(TiledMergedAttention):
                 cross_scale,
                 chunk_size=chunk_sz,
                 use_sdpa=not getattr(self, "_force_eager_cross", False),
+                enc_all_valid=kwargs.get("enc_all_valid"),
+                query_all_valid=dec_all_valid,
+                flex_mask_cache=flex_mask_cache,
             )
             gate_logits = torch.einsum(
                 "bhtd,hd->bht", query_cross.float(), self.cross_gate_proj.float()
