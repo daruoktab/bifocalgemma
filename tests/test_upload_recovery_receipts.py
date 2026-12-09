@@ -359,6 +359,68 @@ def test_recover_remote_run_tolerates_sibling_pretrained_model_exports(tmp_path,
         recover_remote_run("fixture/model", blocked, prefix, token="fixture")
 
 
+def test_synchronize_run_refreshes_parent_commit_on_412(tmp_path, monkeypatch):
+    from bifocalgemma.training.stages import file_digest
+
+    run_root = tmp_path / "run"
+    ckpt = run_root / "training/checkpoint-000010"
+    ckpt.mkdir(parents=True)
+    (ckpt / "adapters.safetensors").write_bytes(b"weights")
+    (ckpt / "trainer_state.pt").write_bytes(b"state")
+    (ckpt / "manifest.json").write_text('{"global_step": 10}', encoding="utf-8")
+    ready = {
+        name: file_digest(ckpt / name)
+        for name in ("adapters.safetensors", "trainer_state.pt", "manifest.json")
+    }
+    (ckpt / "READY.json").write_text(json.dumps(ready), encoding="utf-8")
+    (run_root / "pipeline_state.json").write_text('{"stage": "joint"}', encoding="utf-8")
+
+    commits_seen = []
+    shas = iter(["sha_old", "sha_new"])
+
+    class Api:
+        def __init__(self, token=None):
+            pass
+
+        def repo_exists(self, repo):
+            return True
+
+        def create_repo(self, **kwargs):
+            return None
+
+        def model_info(self, repo, timeout=None):
+            return SimpleNamespace(sha=next(shas))
+
+        def list_repo_files(self, repo, revision=None):
+            return [
+                "latest/exp/run/training/checkpoint-000010/READY.json",
+                "latest/exp/run/training/checkpoint-000010/adapters.safetensors",
+                "latest/exp/run/training/checkpoint-000010/manifest.json",
+                "latest/exp/run/training/checkpoint-000010/trainer_state.pt",
+                "latest/exp/run/pipeline_state.json",
+            ]
+
+        def create_commit(self, **kwargs):
+            commits_seen.append(kwargs["parent_commit"])
+            if len(commits_seen) == 1:
+
+                class PreconditionError(RuntimeError):
+                    response = SimpleNamespace(status_code=412)
+
+                raise PreconditionError("412 Precondition Failed")
+            return SimpleNamespace(oid="sha_committed")
+
+    def download(repo, filename, **kwargs):
+        return str(ckpt / "READY.json")
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", Api)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+
+    res = synchronize_run("fixture/model", run_root, "latest/exp/run", token="fixture")
+    assert commits_seen == ["sha_old", "sha_new"]
+    assert res["revision"] == "sha_committed"
+
+
 def test_reusable_training_report_backfills_missing_final_stage_when_verified(tmp_path):
     import torch
     from safetensors.torch import save_file

@@ -87,17 +87,9 @@ def _synchronize_once(repo_id, root, prefix, *, token, checkpoint_only=False):
         files.append((relative, path))
     if not files or not retained:
         raise ValueError("No complete training checkpoint to upload.")
-    previous = api.model_info(repo_id, timeout=30).sha
-    remote = api.list_repo_files(repo_id, revision=previous)
-    operations: list[CommitOperationAdd | CommitOperationDelete] = [
-        CommitOperationAdd(path_in_repo=prefix + "/" + name, path_or_fileobj=str(path))
-        for name, path in files
-    ]
+    import io
+
     pattern = re.compile(re.escape(prefix) + r"/training/(checkpoint-\d{6,})/(.+)")
-    for name in remote:
-        match = pattern.fullmatch(name)
-        if match and match[1] not in retained:
-            operations.append(CommitOperationDelete(path_in_repo=name))
     result = {
         "status": "COMPLETED",
         "repo_id": repo_id,
@@ -106,24 +98,47 @@ def _synchronize_once(repo_id, root, prefix, *, token, checkpoint_only=False):
         "retained_checkpoints": sorted(retained),
         "files": {name: file_digest(path) for name, path in files},
     }
-    import io
-
-    # Refresh the receipt in every atomic commit, including checkpoint-only uploads.
-    # Otherwise a previous full receipt can refer to replaced history/removed checkpoints.
     marker_bytes = json.dumps(result, ensure_ascii=False, indent=2).encode("utf-8")
-    operations.append(
-        CommitOperationAdd(
-            path_in_repo=prefix + "/upload_complete.json",
-            path_or_fileobj=io.BytesIO(marker_bytes),
+
+    commit = None
+    for attempt in range(3):
+        previous = api.model_info(repo_id, timeout=30).sha
+        remote = api.list_repo_files(repo_id, revision=previous)
+        operations: list[CommitOperationAdd | CommitOperationDelete] = [
+            CommitOperationAdd(path_in_repo=prefix + "/" + name, path_or_fileobj=str(path))
+            for name, path in files
+        ]
+        for name in remote:
+            match = pattern.fullmatch(name)
+            if match and match[1] not in retained:
+                operations.append(CommitOperationDelete(path_in_repo=name))
+        # Refresh the receipt in every atomic commit, including checkpoint-only uploads.
+        # Otherwise a previous full receipt can refer to replaced history/removed checkpoints.
+        operations.append(
+            CommitOperationAdd(
+                path_in_repo=prefix + "/upload_complete.json",
+                path_or_fileobj=io.BytesIO(marker_bytes),
+            )
         )
-    )
-    commit = api.create_commit(
-        repo_id=repo_id,
-        repo_type="model",
-        operations=operations,
-        parent_commit=previous,
-        commit_message="Save sequential run with two retained checkpoints",
-    )
+        try:
+            commit = api.create_commit(
+                repo_id=repo_id,
+                repo_type="model",
+                operations=operations,
+                parent_commit=previous,
+                commit_message="Save sequential run with two retained checkpoints",
+            )
+            break
+        except Exception as exc:
+            status_code = getattr(getattr(exc, "response", None), "status_code", None)
+            if status_code == 412 and attempt < 2:
+                logger.warning(
+                    "HF commit 412 precondition conflict against %s; refreshing parent_commit.",
+                    previous,
+                )
+                continue
+            raise
+    assert commit is not None
     uploaded_names = {prefix + "/" + name for name, _ in files}
     visible = set(api.list_repo_files(repo_id, revision=commit.oid))
     if not uploaded_names <= visible:

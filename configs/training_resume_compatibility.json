@@ -3,8 +3,8 @@
   "reason": "New 2.0-epoch v4-ep2 training identity (5,992 steps, 15% Stage-1 = 899 steps), @@ hunk-span diff weighting, length_capped=256 loss, anti-overfitting LoRA/bridge regularization, tightened anti-shortcut + encoder retrieval aug, active subfolder reset to latest across all 10 matrix models, and training-equivalent sm_120 99 KiB compiled dynamic FlexAttention + shared BlockMask + fused CUDA SDPA/AdamW/ProbeLoRA.",
   "baseline_runtime_sha256": "bc625b19d22d4d8e57eb40e2e019205b8533cb88ffd9f01c759fc65b54f93df7",
   "baseline_training_semantics_sha256": "bb2bd02692ed4572b75898f44f1b97d9e4ef26a231e9455844799c2941495cec",
-  "approved_source_semantics_sha256": "c330bf9daa5663eeb9345dbff84e6c99043aabdf3401cdd7d8df14d14331355e",
-  "source_semantics_sha256": "c330bf9daa5663eeb9345dbff84e6c99043aabdf3401cdd7d8df14d14331355e",
+  "approved_source_semantics_sha256": "04eed0f20b42b1fee2170f47f3cda3ebefe83f4d510b04ae6a612a50d4def583",
+  "source_semantics_sha256": "04eed0f20b42b1fee2170f47f3cda3ebefe83f4d510b04ae6a612a50d4def583",
   "reviewed_changed_files": {
     "__main__.py": {
       "after": "329ed62ac2b62817872f2606bdd1e89fbd68f99a73a2313426327812f181e248"
@@ -82,7 +82,7 @@
       "after": "1021e921a3a9d35f6492962740359233cccb691315d05105c390bb355664f46a"
     },
     "training/hub.py": {
-      "after": "d6e96817b2ffe5b6a1110cc6a3d97aed50c48702bd11ba1dd8a7f9719fd5d020"
+      "after": "d9d7c88319619b5d1f37b989dec64f9d0b9bf55af7495dbc05d5fb5e6aeaf015"
     },
     "training/matrix.py": {
       "after": "320ca7d814ba119dfa6cf2feb62b8051e01c5c7f11ba34b6e7755397c4c982fa"
