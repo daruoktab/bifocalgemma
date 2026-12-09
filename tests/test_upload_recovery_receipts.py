@@ -296,6 +296,69 @@ def test_recover_remote_run_ignores_dot_temp_and_heartbeat_files(tmp_path, monke
         recover_remote_run("fixture/model", blocked, prefix, token="fixture")
 
 
+def test_recover_remote_run_tolerates_sibling_pretrained_model_exports(tmp_path, monkeypatch):
+    remote = {}
+
+    class Api:
+        def __init__(self, token=None):
+            pass
+
+        def repo_exists(self, repo):
+            return True
+
+        def model_info(self, repo):
+            return SimpleNamespace(sha="e" * 40)
+
+        def list_repo_files(self, repo, revision=None):
+            return sorted(remote)
+
+    def download(repo, filename, **kwargs):
+        path = tmp_path / "dl" / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(remote[filename])
+        return str(path)
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", Api)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+
+    prefix = "latest/Baseline-E2B-IT-e2b-it/train"
+    remote[f"{prefix}/upload_complete.json"] = json.dumps({"files": {}}).encode("utf-8")
+    remote[f"{prefix}/pipeline_state.json"] = b'{"stage": "benchmarks"}\n'
+    remote[f"{prefix}/training/training_report.json"] = b'{"status": "COMPLETED"}\n'
+    remote["latest/pretrained_model/README.md"] = b"# model\n"
+    remote["latest/pretrained_model/configuration_bifocalgemma.py"] = b"# cfg\n"
+    remote["latest/pretrained_model/modeling_bifocalgemma.py"] = b"# mod\n"
+
+    # Leftover local root/pretrained_model/* exported to sibling latest/pretrained_model/ must not block recovery.
+    recoverable = tmp_path / "recoverable_pretrained"
+    (recoverable / "pretrained_model").mkdir(parents=True)
+    (recoverable / "pretrained_model/README.md").write_text("# model\n", encoding="utf-8")
+    (recoverable / "pretrained_model/configuration_bifocalgemma.py").write_text(
+        "# cfg\n", encoding="utf-8"
+    )
+    (recoverable / "pretrained_model/modeling_bifocalgemma.py").write_text(
+        "# mod\n", encoding="utf-8"
+    )
+    (recoverable / "pretrained_model/partial_local.tmp").write_text("partial", encoding="utf-8")
+
+    recover_remote_run("fixture/model", recoverable, prefix, token="fixture")
+    assert (recoverable / "pipeline_state.json").read_bytes() == remote[
+        f"{prefix}/pipeline_state.json"
+    ]
+
+    # Before training completes (no remote pretrained_model and no training_report.json),
+    # stray local pretrained_model/ files are still blocked.
+    remote.pop(f"{prefix}/training/training_report.json")
+    for key in list(remote):
+        if key.startswith("latest/pretrained_model/"):
+            remote.pop(key)
+    blocked = tmp_path / "blocked_pretrained"
+    (blocked / "pretrained_model").mkdir(parents=True)
+    (blocked / "pretrained_model/README.md").write_text("# stray\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Local run has artifacts without a pipeline receipt"):
+        recover_remote_run("fixture/model", blocked, prefix, token="fixture")
+
+
 def test_reusable_training_report_backfills_missing_final_stage_when_verified(tmp_path):
     import torch
     from safetensors.torch import save_file

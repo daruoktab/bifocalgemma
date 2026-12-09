@@ -175,6 +175,19 @@ def recover_remote_run(repo_id, root, prefix, *, token):
         else:
             remote_items.append(item)
 
+    subfolder = PurePosixPath(prefix).parts[0] if PurePosixPath(prefix).parts else ""
+    remote_pretrained_prefix = (
+        f"{subfolder}/pretrained_model/" if subfolder else "pretrained_model/"
+    )
+    remote_pretrained_relatives = {
+        "pretrained_model/" + name[len(remote_pretrained_prefix) :]
+        for name in names
+        if name.startswith(remote_pretrained_prefix)
+    }
+    allow_derived_pretrained = bool(remote_pretrained_relatives) or (
+        prefix + "/training/training_report.json" in names
+    )
+
     recovery_marker = root / ".recovery_in_progress.json"
     in_progress = recovery_marker.exists()
     recoverable_sidecars = {
@@ -212,6 +225,8 @@ def recover_remote_run(repo_id, root, prefix, *, token):
             for rel, entry in local_files
             if rel not in recoverable_sidecars
             and rel not in remote_relatives
+            and rel not in remote_pretrained_relatives
+            and not (allow_derived_pretrained and rel.startswith("pretrained_model/"))
             and not any(part.startswith(".") for part in entry.relative_to(root).parts)
         ]
         if unexpected:
